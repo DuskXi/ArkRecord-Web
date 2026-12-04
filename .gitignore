@@ -2,6 +2,10 @@ node_modules
 dist
 .wrangler
 .dev.vars*
+# 本地的密钥（Cloudflare 令牌等）只放在这台电脑上，不提交
+.env
+.env.*
+!.env.example
 *.log
 .DS_Store
 # 构建时从 GitHub 拉取的游戏数据与头像（见 scripts/sync-gamedata.mjs）
