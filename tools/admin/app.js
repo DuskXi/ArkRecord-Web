@@ -29,11 +29,11 @@ const describe = (error) => (error?.name === 'NotAllowedError' ? '没有完成�
 
 async function login() {
   const { keys } = await admin.state(site())
-  const start = await admin.challenge(site())
-  if (start.status !== 200) throw new Error(LOGIN_ERRORS[start.status] ?? `HTTP ${start.status}`)
+  const begin = await admin.challenge(site())
+  if (begin.status !== 200) throw new Error(LOGIN_ERRORS[begin.status] ?? `HTTP ${begin.status}`)
   const credential = await navigator.credentials.get({
     publicKey: {
-      challenge: fromB64(start.data.challenge),
+      challenge: fromB64(begin.data.challenge),
       rpId: RP_ID,
       userVerification: 'required',
       timeout: 110_000,
@@ -88,8 +88,8 @@ async function refreshState() {
   $('locked').hidden = Boolean(expiresAt)
   $('unlocked').hidden = $('logout').hidden = !expiresAt
   tick()
-  if (expiresAt) await show()
-  else $('content').replaceChildren()
+  reset()
+  if (expiresAt) start()
 }
 
 function tick() {
@@ -107,7 +107,7 @@ setInterval(tick, 5000)
 async function call(method, route, body) {
   const res = await admin.call(site(), method, route, body)
   if (res.status === 401) {
-    await refreshState()
+    if (expiresAt) await refreshState()
     throw new Error('登录已经失效，请重新登录。')
   }
   if (res.status >= 400) throw new Error(`请求失败（HTTP ${res.status}）`)
@@ -174,8 +174,7 @@ function eachDay(days) {
 
 const sum = (list, key) => list.reduce((n, r) => n + r[key], 0)
 
-async function stats() {
-  const scopes = await call('GET', 'stats')
+function stats(scopes) {
   const pick = (prefix) => Object.keys(scopes).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)).toSorted()
   const all = scopes.all ?? {}
   const rows = eachDay(pick('day:')).map((day) => {
@@ -208,6 +207,9 @@ function feedbackCard(f) {
   const reply = el('textarea', { rows: 3, maxLength: 2000, value: f.reply ?? '', placeholder: '回复（提交的人在反馈页能看到）', ariaLabel: '回复' })
   const result = el('span', { className: 'muted', role: 'status' })
   const save = el('button', { textContent: '保存' })
+  const article = el('article', { className: 'card' })
+  // 写到一半的内容，自动刷新时不能覆盖
+  article.editing = () => reply.value.trim() !== (f.reply ?? '') || status.value !== f.status
   reply.addEventListener('input', () => {
     if (reply.value.trim() && status.value !== 'closed') status.value = 'replied'
   })
@@ -226,51 +228,124 @@ function feedbackCard(f) {
     }
   })
   const tags = [CATEGORY[f.category] ?? f.category, GAME[f.game], f.app_version && `v${f.app_version}`].filter(Boolean)
-  return el(
-    'article',
-    { className: 'card' },
+  article.append(
     el('div', { className: 'row' }, el('b', { textContent: f.id }), ...tags.map((t) => el('span', { className: 'tag', textContent: t })), el('span', { className: 'muted', textContent: time(f.created_at) })),
     el('p', { className: 'body', textContent: f.message }),
-    f.contact ? el('p', { className: 'body', textContent: `联系方式：${f.contact}` }) : null,
+    ...(f.contact ? [el('p', { className: 'body', textContent: `联系方式：${f.contact}` })] : []),
     reply,
     el('div', { className: 'row' }, status, save, result),
   )
+  return article
 }
 
-async function feedback() {
-  const list = await call('GET', 'feedback')
-  return list.length ? list.map(feedbackCard) : [note('还没有反馈。')]
+/** 编号 → { card, version }；内容没变、或者正在写回复的，保留原来的卡片 */
+const cards = new Map()
+
+function feedback(list) {
+  for (const f of list) {
+    const version = JSON.stringify(f)
+    const old = cards.get(f.id)
+    if (!old || (old.version !== version && !old.card.editing())) cards.set(f.id, { card: feedbackCard({ ...f }), version })
+  }
+  return list.length ? list.map((f) => cards.get(f.id).card) : [note('还没有反馈。')]
 }
 
-async function cloudflare() {
-  const r = await admin.cloudflare()
-  if (r.error) return [note(r.error)]
-  const rows = (key) => r.days.map((d) => ({ day: d.day, a: d[key], tip: `${d[key]} 次` }))
+function cloudflare(r) {
+  const days = r.days ?? []
+  const rows = (key) => days.map((d) => ({ day: d.day, a: d[key], tip: `${d[key]} 次` }))
   return [
-    tiles([['云同步存档', r.vaults]]),
-    card('登录（鹰角登录转发）', chart(rows('login'), '每天的登录转发次数')),
-    card('云同步请求', chart(rows('cloud'), '每天的云同步请求次数')),
-    card('每天', table(['日期', '登录', '鹰角转发', '云同步', '统计上报', '反馈'], r.days.toReversed().map((d) => [d.day, d.login, d.hg, d.cloud, d.ping, d.feedback]))),
-    note('只看正式站。云同步存档按游戏账号算，一个人可能有两个。请求数由 Cloudflare 抽样估算，次数少的日子不准；免费版只能查最近 28 天。'),
+    ...(r.error ? [note(r.error)] : []),
+    tiles([['云同步存档', r.vaults ?? '…'], ['今天登录', days.at(-1)?.login ?? '…'], ['今天云同步请求', days.at(-1)?.cloud ?? '…']]),
+    ...(days.length
+      ? [
+          card('登录（鹰角登录转发）', chart(rows('login'), '每天的登录转发次数')),
+          card('云同步请求', chart(rows('cloud'), '每天的云同步请求次数')),
+          card('每天', table(['日期', '登录', '鹰角转发', '云同步', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, d.login, d.hg, d.cloud, d.ping, d.feedback]))),
+        ]
+      : []),
+    note('只看正式站，和右上角选哪个站无关。云同步存档按游戏账号算，一个人可能有两个。请求数由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
   ]
 }
 
-const VIEWS = { stats, feedback, cloudflare }
+// ───────────── 加载：登录后三页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
 
-async function show() {
-  const mine = tab
-  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab))
-  $('message').textContent = '正在读取…'
+const VIEWS = { stats, feedback, cloudflare }
+const REFRESH_MS = 20_000
+/** 每一页的数据、错误、是否正在读、上次更新时间 */
+let pages = {}
+/** 换网站、退出登录后加一：之前发出的请求回来时丢掉 */
+let round = 0
+
+function reset() {
+  round++
+  pages = { stats: {}, feedback: {}, cloudflare: {} }
+  cards.clear()
   $('content').replaceChildren()
-  try {
-    const nodes = await VIEWS[mine]()
-    if (mine !== tab || !expiresAt) return
-    $('content').replaceChildren(...nodes)
-    $('message').textContent = ''
-  } catch (error) {
-    if (mine === tab) $('message').textContent = error.message
-  }
+  $('message').textContent = ''
 }
+
+function start() {
+  render()
+  for (const name of Object.keys(VIEWS)) void load(name)
+}
+
+async function load(name) {
+  const page = pages[name]
+  if (page.loading) return
+  const mine = round
+  page.loading = true
+  showStatus()
+  try {
+    // 流量的数据由 onCloudflare 一批批送来
+    if (name === 'cloudflare') await admin.cloudflare()
+    else update(name, mine, await call('GET', name))
+    page.error = ''
+  } catch (error) {
+    page.error = error.message
+  }
+  page.loading = false
+  page.at = Date.now()
+  if (mine === round) showStatus()
+}
+
+function update(name, mine, data) {
+  if (mine !== round) return
+  const version = JSON.stringify(data)
+  if (version === pages[name].version) return
+  Object.assign(pages[name], { data, version })
+  if (name === tab) render()
+}
+
+admin.onCloudflare((part) => {
+  if (!expiresAt) return
+  const { done: _, ...rest } = part
+  update('cloudflare', round, { ...pages.cloudflare.data, error: undefined, ...rest })
+})
+
+function render() {
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab))
+  const { data } = pages[tab]
+  // 重画时保留表格滚动到的位置
+  const scroll = [...document.querySelectorAll('.scroll')].map((n) => n.scrollTop)
+  const nodes = data ? VIEWS[tab](data) : []
+  const old = [...$('content').children]
+  // 反馈页的卡片会重复使用：没有变化就不碰，免得打断输入
+  if (nodes.length !== old.length || nodes.some((n, i) => n !== old[i])) $('content').replaceChildren(...nodes)
+  document.querySelectorAll('.scroll').forEach((n, i) => (n.scrollTop = $('content').dataset.tab === tab ? (scroll[i] ?? 0) : 0))
+  $('content').dataset.tab = tab
+  showStatus()
+}
+
+function showStatus() {
+  const page = pages[tab]
+  $('message').textContent = page.error || (page.loading ? (page.data ? '正在更新…' : '正在读取…') : page.at ? `${new Date(page.at).toLocaleTimeString('zh-CN', { hour12: false })} 更新，每 ${REFRESH_MS / 1000} 秒自动刷新` : '')
+  $('message').className = page.error ? 'error' : 'muted'
+}
+
+setInterval(() => {
+  // 只刷新正在看的那一页；窗口最小化时不刷新
+  if (expiresAt && document.visibilityState === 'visible') void load(tab)
+}, REFRESH_MS)
 
 $('login').addEventListener('click', async () => {
   if (await guarded($('login'), login)) await refreshState()
@@ -281,11 +356,12 @@ $('logout').addEventListener('click', async () => {
   await refreshState()
 })
 $('site').addEventListener('change', () => void refreshState())
-$('refresh').addEventListener('click', () => void show())
+$('refresh').addEventListener('click', () => void load(tab))
 for (const b of document.querySelectorAll('[data-tab]')) {
   b.addEventListener('click', () => {
     tab = b.dataset.tab
-    void show()
+    render()
+    void load(tab)
   })
 }
 await refreshState()

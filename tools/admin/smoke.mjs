@@ -84,6 +84,14 @@ async function run() {
   await until('保存回复', () => js("document.querySelector('article [role=status]').textContent === '已保存'"))
   const reply = await (await fetch(`${BASE}/api/feedback/${mine.id}`, { headers: { ...own, 'x-feedback-token': mine.token } })).json()
   check('提交者看到回复', reply.status === 'replied' && reply.reply === '修好了', JSON.stringify(reply))
+  // 正在写回复时来了新反馈：自动出现，写到一半的内容还在
+  await js("{ const t = document.querySelector('article textarea'); t.value = '写到一半'; t.dispatchEvent(new Event('input')) }")
+  await fetch(`${BASE}/api/feedback`, { method: 'POST', headers: own, body: JSON.stringify({ category: 'other', message: '第二条合成反馈' }) })
+  await js("document.getElementById('refresh').click()")
+  await until('新反馈出现', () => js("document.querySelectorAll('article').length === 2"))
+  check('刷新不覆盖写到一半的回复', (await js("[...document.querySelectorAll('article textarea')].map((t) => t.value).join()")) === ',写到一半')
+  await js("document.querySelector('[data-tab=stats]').click()")
+  check('切换页面立刻显示已有数据', (await js("document.querySelectorAll('.tiles .card').length")) > 0)
   check('没登录读不到', (await fetch(`${BASE}/api/admin/feedback`)).status === 401)
   check('界面不能直接访问网络', await js(`fetch('${BASE}/api/health').then(() => false, () => true)`))
 

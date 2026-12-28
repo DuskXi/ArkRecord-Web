@@ -2,7 +2,7 @@
  * 作者专用的管理工具（主进程）。服务端见 worker/admin.ts，用法见 README.md。
  *
  * - 界面的来源是 ADMIN_ORIGIN：这个域名没有解析，由这里拦截并返回本地文件。安全密钥的签名绑定这个来源，别的网页拿不到能用的签名。
- * - 会话令牌只在主进程的内存里，界面拿不到；到期、退出登录、关闭程序后清除。不写任何文件，除了登记过的密钥编号（不是秘密）。
+ * - 会话令牌只在主进程的内存里，界面拿不到；到期、退出登录、关闭程序后清除。写进文件的只有登记过的密钥编号、流量页每天的请求次数，都不是秘密。
  * - 界面不能访问网络，只能通过下面几个 IPC 让主进程请求固定的接口。
  */
 import { readFile } from 'node:fs/promises'
@@ -57,6 +57,9 @@ function knownKeys() {
   }
 }
 
+/** 正在进行的流量查询：重复点刷新时不再发一遍 */
+let reporting = null
+
 const handlers = {
   state: (site) => ({ expiresAt: current(site)?.expiresAt ?? null, keys: knownKeys() }),
   challenge: (site) => request(site, 'POST', 'challenge', {}),
@@ -79,7 +82,14 @@ const handlers = {
     sessions.delete(site)
     if (s) await request(site, 'POST', 'logout', {}, s.token).catch(() => {})
   },
-  cloudflare: () => cloudflareReport(ROOT),
+  /** 结果分批用 cloudflare 事件发给界面 */
+  cloudflare() {
+    const page = this
+    reporting ??= cloudflareReport(ROOT, path.join(app.getPath('userData'), 'cloudflare-days.json'), (part) => {
+      if (!page.isDestroyed()) page.send('cloudflare', part)
+    }).finally(() => (reporting = null))
+    return reporting
+  },
   /** 记住登记过的密钥编号，登录时直接指定它；把登记内容放进剪贴板 */
   enrolled(id, text) {
     mkdirSync(path.dirname(keyFile()), { recursive: true })
@@ -91,7 +101,7 @@ const handlers = {
 for (const [name, handler] of Object.entries(handlers)) {
   ipcMain.handle(name, async (event, ...args) => {
     if (event.senderFrame?.origin !== ADMIN_ORIGIN || event.senderFrame.parent) throw new Error('来源不对')
-    return handler(...args)
+    return handler.apply(event.sender, args)
   })
 }
 
