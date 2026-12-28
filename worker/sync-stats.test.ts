@@ -43,7 +43,7 @@ const near = (value: number | undefined, cells: number) => {
 describe('格子', () => {
   it('同一个 UID 总在同一格，两个游戏不一样；几万个 UID 落在同一格，没法反推', async () => {
     expect(await cellOf('arknights', '12345678')).toBe(await cellOf('arknights', '12345678'))
-    const cells = await Promise.all(Array.from({ length: 20_000 }, (_, i) => cellOf('arknights', String(100_000_000 + i))))
+    const cells = await Promise.all(Array.from({ length: 40_000 }, (_, i) => cellOf('arknights', String(100_000_000 + i))))
     expect(new Set(cells).size).toBe(CELLS)
     expect(Math.max(...cells)).toBe(CELLS - 1)
     const count = new Map<number, number>()
@@ -83,7 +83,7 @@ describe('存储', () => {
     hit(sql, 7, P1)
     hit(sql, 8, P1, 'endfield')
     hit(sql, 7, day(1))
-    expect(rows(sql, 'sync_grid')).toContainEqual({ day: P1, game: 'arknights', cells: `0000000${'2'}${'0'.repeat(CELLS - 8)}` })
+    expect(rows(sql, 'sync_days')).toContainEqual({ day: P1, game: 'arknights', cells: `0000000${'2'}${'0'.repeat(CELLS - 8)}` })
     expect(read(sql, day(1))).toMatchObject({
       [`sync-day:${P1}`]: { 'accounts:arknights': 1, 'accounts:endfield': 1, 'verify:ok': 3 },
       [`sync-day:${day(1)}`]: { 'accounts:arknights': 1, 'accounts:endfield': 0 },
@@ -96,7 +96,7 @@ describe('存储', () => {
     const sql = setup()
     for (let i = 0; i < 2000; i++) hit(sql, i % CELLS, P1)
     for (let i = 0; i < 100; i++) hit(sql, 0, P1)
-    const [grid, ...rest] = rows(sql, 'sync_grid')
+    const [grid, ...rest] = rows(sql, 'sync_days')
     expect(rest).toEqual([])
     expect(String(grid!.cells)).toHaveLength(CELLS)
     expect(String(grid!.cells)[0]).toBe('_')
@@ -116,7 +116,7 @@ describe('存储', () => {
     const sql = setup()
     recordSync(sql, { step: 'verify', outcome: 'expired', game: 'arknights', cell: 3 }, P1)
     recordSync(sql, { step: 'login', outcome: 'error' }, P1)
-    expect(rows(sql, 'sync_grid')).toEqual([])
+    expect(rows(sql, 'sync_days')).toEqual([])
     expect(read(sql, P1)[`sync-day:${P1}`]).toMatchObject({ 'verify:expired': 1, 'login:error': 1, 'accounts:arknights': 0 })
   })
 
@@ -125,7 +125,7 @@ describe('存储', () => {
     for (let n = 0; n < 100; n++) hit(sql, n, day(n))
     const today = day(100)
     rollSync(sql, today)
-    const kept = rows(sql, 'sync_grid').map((r) => String(r.day))
+    const kept = rows(sql, 'sync_days').map((r) => String(r.day))
     expect([kept.length, kept.toSorted()[0]]).toEqual([91, day(9)])
     const history = read(sql, today)
     expect(history[`sync-day:${P1}`]).toMatchObject({ 'accounts:arknights': 1 })
@@ -156,8 +156,8 @@ describe('存储', () => {
       log.push(today)
     }
     const today = day(LAST)
-    expect(rows(sql, 'sync_grid')).toHaveLength(92)
-    const buckets = rows(sql, 'sync_bucket') as { tier: string; start: string; days: string; times: string }[]
+    expect(rows(sql, 'sync_days')).toHaveLength(92)
+    const buckets = rows(sql, 'sync_buckets') as { tier: string; start: string; days: string; times: string }[]
     const keyOf = { week: weekStart, month: (d: string) => `${d.slice(0, 7)}-01`, year: (d: string) => `${d.slice(0, 4)}-01-01` }
     const expired = log.map((cells, n) => ({ date: day(n), cells })).filter(({ date }) => date < day(LAST - 91))
     for (const b of buckets) {
@@ -177,7 +177,7 @@ describe('存储', () => {
     expect(buckets.length).toBeLessThan(45)
     // 再整理一次不会重复计入
     rollSync(sql, today)
-    expect(rows(sql, 'sync_bucket')).toEqual(buckets)
+    expect(rows(sql, 'sync_buckets')).toEqual(buckets)
   })
 
   it('闹钟停了很久，恢复后一次补齐，结果和每天都整理一样', () => {
@@ -188,7 +188,7 @@ describe('存储', () => {
       rollSync(daily, day(n + 1))
     }
     for (const sql of [daily, late]) rollSync(sql, day(700))
-    const all = (sql: SqlLike) => ['sync_grid', 'sync_bucket'].map((t) => rows(sql, t).map((r) => JSON.stringify(r)).toSorted())
+    const all = (sql: SqlLike) => ['sync_days', 'sync_buckets'].map((t) => rows(sql, t).map((r) => JSON.stringify(r)).toSorted())
     expect(all(late)).toEqual(all(daily))
   })
 
@@ -238,7 +238,7 @@ describe('存储', () => {
     const sql = setup()
     hit(sql, 333, P1)
     expect(JSON.stringify([read(sql, P1), churn(sql, day(3), { length: 1, missed: 1, end: day(3) })])).not.toContain('333')
-    for (const bad of [null, {}, { step: 'x', outcome: 'ok' }, { step: 'verify', outcome: 'ok', game: 'arknights' }, { step: 'verify', outcome: 'ok', game: 'arknights', cell: 512 }, { step: 'verify', outcome: 'ok', game: 'x', cell: 1 }]) {
+    for (const bad of [null, {}, { step: 'x', outcome: 'ok' }, { step: 'verify', outcome: 'ok', game: 'arknights' }, { step: 'verify', outcome: 'ok', game: 'arknights', cell: 1024 }, { step: 'verify', outcome: 'ok', game: 'x', cell: 1 }]) {
       expect(parseSyncRecord(bad)).toBeNull()
     }
     // 多余的字段（比如 UID）不会带进去
@@ -294,7 +294,7 @@ describe('接在转发后面', () => {
     expect(bodies.map((b) => JSON.parse(b) as unknown)).toEqual([{ step: 'verify', outcome: 'ok', game: 'endfield', cell: await cellOf('endfield', UID) }])
     for (const secret of [UID, 'SECRET']) {
       expect(bodies.join()).not.toContain(secret)
-      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_grid'), ...rows(sql, 'sync_bucket')])).not.toContain(secret)
+      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_days'), ...rows(sql, 'sync_buckets')])).not.toContain(secret)
     }
     // 游戏名不发给鹰角
     expect(upstream.mock.calls[0]![1].body).toBe(JSON.stringify(body))
@@ -312,9 +312,9 @@ describe('接在转发后面', () => {
     hit(sql, 5, old)
     await instance.fetch(new Request('https://stats/sync', { method: 'POST', body: JSON.stringify({ step: 'verify', outcome: 'ok', game: 'endfield', cell: 1 }) }))
     await instance.fetch(new Request('https://stats/history'))
-    expect(rows(sql, 'sync_grid').some((r) => r.day === old)).toBe(true)
+    expect(rows(sql, 'sync_days').some((r) => r.day === old)).toBe(true)
     await instance.alarm()
-    expect(rows(sql, 'sync_grid').some((r) => r.day === old)).toBe(false)
+    expect(rows(sql, 'sync_days').some((r) => r.day === old)).toBe(false)
     expect(rows(sql, 'counters')).toContainEqual({ scope: `sync-day:${old}`, key: 'accounts:arknights', value: 1 })
     expect(alarms).toHaveLength(2)
     const meta = rows(sql, 'counters').find((r) => r.scope === 'sync-meta')
