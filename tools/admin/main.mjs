@@ -2,7 +2,7 @@
  * 作者专用的管理工具（主进程）。服务端见 worker/admin.ts，用法见 README.md。
  *
  * - 界面的来源是 ADMIN_ORIGIN：这个域名没有解析，由这里拦截并返回本地文件。安全密钥的签名绑定这个来源，别的网页拿不到能用的签名。
- * - 会话令牌只在主进程的内存里，界面拿不到；到期、退出登录、关闭程序后清除。写进文件的只有登记过的密钥编号、流量页每天的请求次数，都不是秘密。
+ * - 会话令牌只在主进程的内存里，界面拿不到；到期、退出登录、关闭程序后清除。写进文件的只有登记过的公钥、流量页每天的请求次数，都不是秘密。
  * - 界面不能访问网络，只能通过下面几个 IPC 让主进程请求固定的接口。
  */
 import { readFile } from 'node:fs/promises'
@@ -48,14 +48,18 @@ function current(site) {
 }
 
 const keyFile = () => path.join(app.getPath('userData'), 'passkeys.json')
+/** 在这台电脑上登记过的密钥：{ id, publicKey, name }；最早的版本只存了编号（字符串），没有公钥 */
 function knownKeys() {
   try {
     const list = JSON.parse(readFileSync(keyFile(), 'utf8'))
-    return Array.isArray(list) ? list.filter((id) => typeof id === 'string') : []
+    return Array.isArray(list) ? list.map((k) => (typeof k === 'string' ? { id: k } : k)).filter((k) => typeof k?.id === 'string') : []
   } catch {
     return []
   }
 }
+
+/** 自动检查时换成空的：不能覆盖用户剪贴板里的内容 */
+export const output = { copy: (text) => clipboard.writeText(text) }
 
 /** 正在进行的流量查询：重复点刷新时不再发一遍 */
 let reporting = null
@@ -90,11 +94,19 @@ const handlers = {
     }).finally(() => (reporting = null))
     return reporting
   },
-  /** 记住登记过的密钥编号，登录时直接指定它；把登记内容放进剪贴板 */
-  enrolled(id, text) {
+  /** 记住登记过的密钥（公钥，不是秘密）：登录时直接指定它，以后可以重新复制登记内容 */
+  enrolled({ id, publicKey, name }) {
     mkdirSync(path.dirname(keyFile()), { recursive: true })
-    writeFileSync(keyFile(), JSON.stringify([...new Set([...knownKeys(), String(id)])]))
-    clipboard.writeText(String(text))
+    const entry = { id: String(id), publicKey: String(publicKey), name: String(name) }
+    // 没有公钥的旧记录留着没有用：重新登记同一把密钥时，它已经被覆盖了
+    writeFileSync(keyFile(), JSON.stringify([...knownKeys().filter((k) => k.publicKey && k.id !== entry.id), entry]))
+    handlers.copyKey(entry.id)
+  },
+  /** 复制要填进 ADMIN_PASSKEYS 的内容 */
+  copyKey(id) {
+    const key = knownKeys().find((k) => k.id === id && k.publicKey)
+    if (key) output.copy(JSON.stringify([key]))
+    return Boolean(key)
   },
 }
 

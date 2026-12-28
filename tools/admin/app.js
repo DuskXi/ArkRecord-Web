@@ -37,7 +37,7 @@ async function login() {
       rpId: RP_ID,
       userVerification: 'required',
       timeout: 110_000,
-      allowCredentials: keys.map((id) => ({ type: 'public-key', id: fromB64(id), transports: ['usb', 'nfc'] })),
+      allowCredentials: keys.map(({ id }) => ({ type: 'public-key', id: fromB64(id), transports: ['usb', 'nfc'] })),
     },
   })
   const r = credential.response
@@ -47,6 +47,9 @@ async function login() {
     authenticatorData: toB64(r.authenticatorData),
     signature: toB64(r.signature),
   })
+  if (res.status === 401 && keys.some((k) => k.id === credential.id)) {
+    throw new Error(`密钥本身没有问题（编号 ${credential.id.slice(0, 8)}…），但网站上的 ADMIN_PASSKEYS 不是它的登记内容。请展开下面的“登记密钥”，复制登记内容，重新填到这个网站。`)
+  }
   if (res.status !== 200) throw new Error(LOGIN_ERRORS[res.status] ?? `HTTP ${res.status}`)
 }
 
@@ -63,10 +66,23 @@ async function enroll() {
     },
   })
   const entry = { id: credential.id, publicKey: toB64(credential.response.getPublicKey()), name: `安全密钥 ${new Date().toLocaleDateString('zh-CN')}` }
-  const text = JSON.stringify([entry])
-  await admin.enrolled(entry.id, text)
-  $('passkey').value = text
-  $('enrolled').hidden = false
+  await admin.enrolled(entry)
+  await showKeys()
+  $('copied').textContent = '已登记，登记内容已经复制到剪贴板。'
+}
+
+async function showKeys() {
+  const { keys } = await admin.state(site())
+  $('enrolled').hidden = !keys.length
+  $('keys').replaceChildren(
+    ...keys.map((k) => {
+      const copy = el('button', { textContent: '复制登记内容', disabled: !k.publicKey })
+      copy.addEventListener('click', async () => {
+        if (await admin.copyKey(k.id)) $('copied').textContent = `已复制，编号 ${k.id.slice(0, 8)}…`
+      })
+      return el('li', { className: 'row' }, el('code', { textContent: `${k.id.slice(0, 8)}…` }), el('span', { textContent: k.publicKey ? k.name : '旧版登记的，没有存下登记内容，请重新登记一次' }), copy)
+    }),
+  )
 }
 
 async function guarded(button, action) {
@@ -350,6 +366,7 @@ setInterval(() => {
 $('login').addEventListener('click', async () => {
   if (await guarded($('login'), login)) await refreshState()
 })
+void showKeys()
 $('enroll').addEventListener('click', () => void guarded($('enroll'), enroll))
 $('logout').addEventListener('click', async () => {
   await admin.logout(site())

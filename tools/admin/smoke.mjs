@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { app } from 'electron'
-import { openWindow, SITES } from './main.mjs'
+import { openWindow, output, SITES } from './main.mjs'
 
 const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const PORT = 8799
@@ -16,6 +16,9 @@ const BASE = `http://127.0.0.1:${PORT}`
 const dir = mkdtempSync(path.join(tmpdir(), 'arkrecord-admin-'))
 app.setPath('userData', path.join(dir, 'profile'))
 SITES.production = BASE
+/** 不写系统剪贴板：以前写过，把用户刚复制的登记内容顶掉了 */
+let copied = ''
+output.copy = (text) => (copied = text)
 
 let server
 const results = []
@@ -42,7 +45,7 @@ async function run() {
   const { authenticatorId } = await dbg.sendCommand('WebAuthn.addVirtualAuthenticator', { options: key })
 
   await js("document.getElementById('enroll').click()")
-  const passkeys = await until('登记', () => js("document.getElementById('passkey').value"))
+  const passkeys = await until('登记', async () => copied)
   check('登记出一把公钥', JSON.parse(passkeys)[0].publicKey.length > 80)
 
   writeFileSync(
@@ -107,10 +110,13 @@ async function run() {
   await dbg.sendCommand('WebAuthn.removeVirtualAuthenticator', { authenticatorId })
   await dbg.sendCommand('WebAuthn.addVirtualAuthenticator', { options: key })
   await js("document.getElementById('enroll').click()")
-  await until('登记第二把', () => js(`document.getElementById('passkey').value !== ${JSON.stringify(passkeys)}`))
+  await until('登记第二把', async () => copied !== passkeys)
   await js("document.getElementById('login').click()")
   const error = await until('报错', () => js("document.getElementById('login-error').textContent"))
-  check('没有登记到网站的密钥登录不了', error.includes('不认这把密钥'), error)
+  check('没有登记到网站的密钥登录不了，提示重新填登记内容', error.includes('不是它的登记内容'), error)
+  copied = ''
+  await js("[...document.querySelectorAll('#keys button')].at(-1).click()")
+  check('可以重新复制登记内容', JSON.parse(await until('复制', async () => copied))[0].publicKey.length > 80)
 }
 
 setTimeout(() => finish(new Error('超过 2 分钟没有完成')), 120_000).unref()

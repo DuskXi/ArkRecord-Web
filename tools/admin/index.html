@@ -24,15 +24,17 @@
         <p id="login-error" class="error" role="alert"></p>
       </section>
       <details class="card">
-        <summary>登记新的密钥</summary>
+        <summary>登记密钥</summary>
         <p>每把密钥登记一次，正式站和测试站通用。登记内容是公钥，不是秘密；建议再登记一把备用。</p>
         <button id="enroll">登记这把密钥</button>
+        <p id="copied" class="muted" role="status"></p>
         <div id="enrolled" hidden>
+          <h2>这台电脑上登记过的密钥</h2>
+          <ul id="keys"></ul>
           <p>
-            已经复制到剪贴板。在 Cloudflare 后台打开 Worker（正式站 <code>arkrecord</code>，测试站 <code>arkrecord-next</code>）→ 设置 → 变量和机密 → 添加，类型选“机密”，名称填
-            <code>ADMIN_PASSKEYS</code>，值填下面的内容。已经登记过别的密钥时，不要改原来那条，再加一条，名称用 <code>ADMIN_PASSKEYS_2</code>。
+            点“复制登记内容”，在 Cloudflare 后台打开 Worker（正式站 <code>arkrecord</code>，测试站 <code>arkrecord-next</code>）→ 设置 → 变量和机密 → 添加，类型选“机密”，名称填
+            <code>ADMIN_PASSKEYS</code>，值粘贴进去，保存并部署。粘贴后看一眼编号，开头要和上面的一样。已经登记过别的密钥时，不要改原来那条，再加一条，名称用 <code>ADMIN_PASSKEYS_2</code>。
           </p>
-          <textarea id="passkey" readonly rows="5"></textarea>
         </div>
       </details>
     </main>
