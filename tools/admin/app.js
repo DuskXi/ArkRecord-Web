@@ -147,7 +147,8 @@ function chart(rows, label) {
     return node
   }
   const max = Math.max(1, ...rows.map((r) => r.a + (r.b ?? 0)))
-  const step = W / Math.max(rows.length, 1)
+  // 天数少时柱子也不超过 1/30 宽，靠左排
+  const step = W / Math.max(rows.length, 30)
   const scale = (H - top - 18) / max
   rows.forEach((r, i) => {
     let y = H - 18
@@ -162,10 +163,9 @@ function chart(rows, label) {
     }
   })
   add('text', { x: 0, y: 11 }, `最高 ${max}`)
-  if (rows.length) {
-    add('text', { x: 0, y: H - 3 }, rows[0].day)
-    add('text', { x: W, y: H - 3, 'text-anchor': 'end' }, rows.at(-1).day)
-  }
+  if (rows.length) add('text', { x: 0, y: H - 3 }, rows[0].day)
+  // 太少时两个日期会叠在一起
+  if (rows.length >= 6) add('text', { x: rows.length * step, y: H - 3, 'text-anchor': 'end' }, rows.at(-1).day)
   return svg
 }
 
@@ -244,8 +244,8 @@ function sync(scopes) {
     ]),
     card('每天的账号数：深色是方舟，浅色是终末地', chart(days, '每天同步的账号数')),
     card('每两周一期（方舟 / 终末地）', table(['开始', '账号', '同步次数', '用过 1 天', '2–5 天', '6 天以上', '上期也来过', '连续两期没来'], periods)),
-    card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '请求成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
-    note('账号数是估算的：120 个左右误差约 ±4，300 个约 ±10。成功率不算登录过期。最上面一期还没结束；上期留存要在一期结束后才算，不到 50 个账号的一期不留明细，它和下一期的留存显示“—”。桌面版直接连接鹰角，不在里面。'),
+    card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '接口成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
+    note('账号数是估算的：120 个左右误差约 ±4，300 个约 ±10。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。最上面一期还没结束；上期留存要在一期结束后才算，不到 50 个账号的一期不留明细，它和下一期的留存显示“—”。桌面版直接连接鹰角，不在里面。'),
   ]
 }
 
