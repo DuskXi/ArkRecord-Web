@@ -72,6 +72,12 @@ export const useAppStore = defineStore('app', () => {
   const efAvatars = computed(() => new Set(efMeta.value?.avatars ?? []))
 
   const loginOpen = ref(false)
+  /** 登录窗口是为哪个已有账号重新登录；null 表示添加账号。窗口关闭时清空（LoginModal） */
+  const reloginFor = shallowRef<Account | null>(null)
+  function relogin(account: Account) {
+    reloginFor.value = account
+    loginOpen.value = true
+  }
 
   // ── 第一次访问的引导：欢迎窗口 → 旧版数据迁移（有旧数据时）→ 统计同意 ──
   const consent = ref<Consent | null>(readConsent())
@@ -120,6 +126,8 @@ export const useAppStore = defineStore('app', () => {
     akAvatars,
     efAvatars,
     loginOpen,
+    reloginFor,
+    relogin,
     welcomeOpen,
     closeWelcome,
     legacyStep,
