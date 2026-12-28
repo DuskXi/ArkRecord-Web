@@ -268,18 +268,26 @@ function feedback(list) {
 
 function cloudflare(r) {
   const days = r.days ?? []
-  const rows = (key) => days.map((d) => ({ day: d.day, a: d[key], tip: `${d[key]} 次` }))
+  const used = r.activeByDay ?? {}
+  const logins = days.map((d) => ({ day: d.day, a: d.login, tip: `${d.login} 次` }))
+  const synced = days.map((d) => ({ day: d.day, a: used[d.day] ?? 0, tip: `${used[d.day] ?? '没有数据'} 个存档，请求 ${d.cloud} 次` }))
   return [
     ...(r.error ? [note(r.error)] : []),
-    tiles([['云同步存档', r.vaults ?? '…'], ['今天登录', days.at(-1)?.login ?? '…'], ['今天云同步请求', days.at(-1)?.cloud ?? '…']]),
+    tiles([
+      ['云同步存档（全部）', r.vaults ?? '…'],
+      ['近 28 天同步过', r.vaults28 ?? '…'],
+      ['近 7 天同步过', r.vaults7 ?? '…'],
+      ['今天同步过', used[days.at(-1)?.day] ?? '…'],
+      ['今天登录次数', days.at(-1)?.login ?? '…'],
+    ]),
     ...(days.length
       ? [
-          card('登录（鹰角登录转发）', chart(rows('login'), '每天的登录转发次数')),
-          card('云同步请求', chart(rows('cloud'), '每天的云同步请求次数')),
-          card('每天', table(['日期', '登录', '鹰角转发', '云同步', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, d.login, d.hg, d.cloud, d.ping, d.feedback]))),
+          card('每天同步过的存档数（同一个存档一天算一次）', chart(synced, '每天同步过的存档数')),
+          card('每天登录次数（鹰角登录转发）', chart(logins, '每天的登录转发次数')),
+          card('每天', table(['日期', '同步过的存档', '云同步请求', '登录', '鹰角转发', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, used[d.day] ?? '—', d.cloud, d.login, d.hg, d.ping, d.feedback]))),
         ]
       : []),
-    note('只看正式站，和右上角选哪个站无关。云同步存档按游戏账号算，一个人可能有两个。请求数由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
+    note('只看正式站，和右上角选哪个站无关。“同步过”已经按存档去重，一天同步几次都只算一个。存档按游戏账号算，方舟和终末地都开通的人占两个，所以实际人数在存档数的一半到全部之间。“请求”和“登录”是次数，不是人数，由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
   ]
 }
 

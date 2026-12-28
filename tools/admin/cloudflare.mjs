@@ -1,5 +1,5 @@
 /**
- * Cloudflare 的只读统计：云同步存档数、各接口每天的请求数。
+ * Cloudflare 的只读统计：云同步存档数、每天有几个不同的存档同步过、各接口每天的请求数。
  * 令牌从仓库根目录的 .env 读（CF_TOKEN=…，只读权限），只留在主进程里。只返回次数，不返回账号 ID、对象 ID、IP；报错也不带原文（原文里有账号 ID）。
  *
  * 从新到旧分批查，查到一批就交给 emit 一批。过去的日子不会再变，次数存进本机文件，以后只查今天和昨天；
@@ -38,7 +38,7 @@ function readToken(from) {
   return null
 }
 
-/** 日期 → 次数；只存已经过完的日子 */
+/** 日期 → 次数（vaults 是当天同步过的存档数，以前存的没有这一项）；只存已经过完的日子 */
 function loadDays(file) {
   try {
     const saved = JSON.parse(readFileSync(file, 'utf8'))
@@ -69,20 +69,49 @@ export async function cloudflareReport(from, file, emit = () => {}) {
 
   const days = loadDays(file)
   const list = () => [...days].map(([day, d]) => ({ day, ...d })).toSorted((a, b) => (a.day < b.day ? -1 : 1))
-  if (days.size) emit({ days: list() })
+  /** 日期 → 当天同步过的存档数 */
+  const active = new Map([...days].flatMap(([day, d]) => (Number.isSafeInteger(d.vaults) ? [[day, d.vaults]] : [])))
+  if (days.size) emit({ days: list(), activeByDay: Object.fromEntries(active) })
 
   const countVaults = async () => {
     const base = `/accounts/${ids.account}/workers/durable_objects/namespaces`
     const vault = (await call(`${base}?per_page=100`)).result.find((n) => n.script === 'arkrecord' && n.class === 'CloudVault')
-    let vaults = 0
-    let cursor = ''
-    do {
-      if (!vault) break
-      const page = await call(`${base}/${vault.id}/objects?limit=1000${cursor && `&cursor=${cursor}`}`)
-      vaults += page.result.filter((o) => o.hasStoredData).length
-      cursor = page.result_info?.cursor ?? ''
-    } while (cursor)
-    emit({ vaults })
+    if (!vault) return
+    // 存档的编号只在这里用来去重，不返回、不保存
+    const stored = async () => {
+      const found = new Set()
+      let cursor = ''
+      do {
+        const page = await call(`${base}/${vault.id}/objects?limit=1000${cursor && `&cursor=${cursor}`}`)
+        for (const o of page.result) if (o.hasStoredData) found.add(o.id)
+        cursor = page.result_info?.cursor ?? ''
+      } while (cursor)
+      return found
+    }
+    const now = Date.now()
+    const query = `query($a: String!, $n: String!, $s: Time!, $e: Time!) { viewer { accounts(filter: {accountTag: $a}) {
+      calls: durableObjectsInvocationsAdaptiveGroups(limit: 10000, filter: {namespaceId: $n, datetime_geq: $s, datetime_lt: $e}) { dimensions { datetimeHour objectId } } } } }`
+    const variables = { a: ids.account, n: vault.id, s: new Date(now - DAYS * DAY).toISOString(), e: new Date(now).toISOString() }
+    const [existing, res] = await Promise.all([stored(), call('/graphql', { query, variables })])
+    const byDay = new Map()
+    const recent = new Set()
+    const week = new Set()
+    for (const { dimensions: d } of res.data.viewer.accounts[0].calls) {
+      // 没开通的账号只查过状态，也会有调用记录，不算
+      if (!existing.has(d.objectId)) continue
+      const time = Date.parse(d.datetimeHour)
+      const day = new Date(time + CN).toISOString().slice(0, 10)
+      if (!byDay.has(day)) byDay.set(day, new Set())
+      byDay.get(day).add(d.objectId)
+      recent.add(d.objectId)
+      if (time >= now - 7 * DAY) week.add(d.objectId)
+    }
+    // 查了 28 天，没有记录的日子就是 0
+    for (let i = 0; i < DAYS; i++) {
+      const day = new Date(now - i * DAY + CN).toISOString().slice(0, 10)
+      active.set(day, byDay.get(day)?.size ?? 0)
+    }
+    emit({ vaults: existing.size, vaults7: week.size, vaults28: recent.size, activeByDay: Object.fromEntries(active) })
   }
 
   const countDays = async () => {
@@ -106,9 +135,14 @@ export async function cloudflareReport(from, file, emit = () => {}) {
       }
     }
     await Promise.all(Array.from({ length: PARALLEL }, worker))
-    // 昨天的数据可能还没到齐，今天的还在变，都不存
+  }
+
+  /** 昨天的数据可能还没到齐，今天的还在变，都不存 */
+  const save = () => {
+    const limit = new Date(Date.now() + CN - DAY).toISOString().slice(0, 10)
+    const past = [...days].filter(([day]) => day < limit).map(([day, d]) => [day, active.has(day) ? { ...d, vaults: active.get(day) } : d])
     mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(file, JSON.stringify(Object.fromEntries([...days].filter(([day]) => day < name(today - DAY)))))
+    writeFileSync(file, JSON.stringify(Object.fromEntries(past)))
   }
 
   try {
@@ -118,6 +152,7 @@ export async function cloudflareReport(from, file, emit = () => {}) {
       ids = { account: accounts.result[0].id, zone: zones.result[0].id }
     }
     await Promise.all([countVaults(), countDays()])
+    save()
     emit({ done: true })
   } catch (error) {
     emit({ error: error instanceof Error && error.message.startsWith('Cloudflare') ? error.message : '连接 Cloudflare 失败，请检查网络。', done: true })
