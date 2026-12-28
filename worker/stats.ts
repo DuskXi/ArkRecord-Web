@@ -103,11 +103,17 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
   }
 }
 
-/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录；同步统计的格子（sync-stats.ts）不在里面 */
-export function readHistory(sql: SqlLike, now = Date.now()): Record<string, Record<string, number>> {
+/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录；同步统计的格子（sync-stats.ts）不在里面。
+ * since：只要这一天以后的每日数字（总数和每月的照常返回）。管理工具自动刷新时用，免得反复读全部历史，超过免费额度 */
+export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<string, Record<string, number>> {
   rollSync(sql, cnDay(now))
   const out = liveSync(sql, cnDay(now))
-  for (const r of sql.exec('SELECT scope, key, value FROM counters ORDER BY scope, key').toArray()) {
+  const rows = since
+    ? ['all', 'month:', 'sync-month:', `day:${since}`, `sync-day:${since}`].flatMap((from) =>
+        sql.exec('SELECT scope, key, value FROM counters WHERE scope >= ? AND scope < ?', from, `${from.replace(/\d.*$/, '')}~`).toArray(),
+      )
+    : sql.exec('SELECT scope, key, value FROM counters').toArray()
+  for (const r of rows) {
     ;(out[String(r.scope)] ??= {})[String(r.key)] = Number(r.value)
   }
   return out
@@ -156,7 +162,10 @@ export class UsageStats {
       return new Response(null, { status: 204 })
     }
     // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内
-    if (request.method === 'GET' && pathname === '/history') return Response.json(readHistory(this.sql))
+    if (request.method === 'GET' && pathname === '/history') {
+      const since = new URL(request.url).searchParams.get('since') ?? ''
+      return /^(\d{4}-\d{2}-\d{2})?$/.test(since) ? Response.json(readHistory(this.sql, Date.now(), since)) : new Response(null, { status: 400 })
+    }
     if (request.method === 'GET' && pathname === '/churn') {
       const today = cnDay(Date.now())
       const query = parseChurn(new URL(request.url).searchParams, today)

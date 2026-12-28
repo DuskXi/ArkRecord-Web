@@ -78,7 +78,7 @@ describe('存储', () => {
     hit(sql, 7, P1)
     hit(sql, 8, P1, 'endfield')
     hit(sql, 7, day(1))
-    expect(rows(sql, 'sync_cells')).toContainEqual({ day: P1, game: 'arknights', cell: 7, times: 2 })
+    expect(rows(sql, 'sync_grid')).toContainEqual({ day: P1, game: 'arknights', cells: `0000000${'2'}${'0'.repeat(CELLS - 8)}` })
     expect(readHistory(sql, at(day(1)))).toMatchObject({
       [`sync-day:${P1}`]: { 'accounts:arknights': 1, 'accounts:endfield': 1, 'verify:ok': 3 },
       [`sync-day:${day(1)}`]: { 'accounts:arknights': 1, 'accounts:endfield': 0 },
@@ -87,11 +87,31 @@ describe('存储', () => {
     })
   })
 
+  it('人再多，一天也只有一行；次数记到 63 为止', () => {
+    const sql = setup()
+    for (let i = 0; i < 2000; i++) hit(sql, i % CELLS, P1)
+    for (let i = 0; i < 100; i++) hit(sql, 0, P1)
+    const [grid, ...rest] = rows(sql, 'sync_grid')
+    expect(rest).toEqual([])
+    expect(String(grid!.cells)).toHaveLength(CELLS)
+    expect(String(grid!.cells)[0]).toBe('_')
+  })
+
+  it('自动刷新只取最近的每日数字，总数和每月的照常返回', () => {
+    const sql = setup()
+    for (let n = 0; n < 40; n++) hit(sql, n, day(n))
+    sql.exec("INSERT INTO counters (scope, key, value) VALUES ('all', 'users', 9), ('day:2026-01-01', 'new', 1), ('month:2026-01', 'active', 2)")
+    const full = readHistory(sql, at(day(39)))
+    const recent = readHistory(sql, at(day(39)), day(38))
+    expect(Object.keys(recent).toSorted()).toEqual(['all', 'month:2026-01', 'sync-month:2026-12', 'sync-month:2027-01', 'sync-month:2027-02', `sync-day:${day(38)}`, `sync-day:${day(39)}`].toSorted())
+    for (const [scope, value] of Object.entries(recent)) expect(value).toEqual(full[scope])
+  })
+
   it('失败的请求只加次数，不占格子', () => {
     const sql = setup()
     recordSync(sql, { step: 'verify', outcome: 'expired', game: 'arknights', cell: 3 }, P1)
     recordSync(sql, { step: 'login', outcome: 'error' }, P1)
-    expect(rows(sql, 'sync_cells')).toEqual([])
+    expect(rows(sql, 'sync_grid')).toEqual([])
     expect(readHistory(sql, at(P1))[`sync-day:${P1}`]).toMatchObject({ 'verify:expired': 1, 'login:error': 1, 'accounts:arknights': 0 })
   })
 
@@ -100,7 +120,7 @@ describe('存储', () => {
     for (let n = 0; n < 100; n++) hit(sql, n, day(n))
     const today = day(100)
     rollSync(sql, today)
-    const kept = rows(sql, 'sync_cells').map((r) => String(r.day))
+    const kept = rows(sql, 'sync_grid').map((r) => String(r.day))
     expect([kept.length, kept.toSorted()[0]]).toEqual([91, day(9)])
     const history = readHistory(sql, at(today))
     expect(history[`sync-day:${P1}`]).toMatchObject({ 'accounts:arknights': 1 })
@@ -208,7 +228,7 @@ describe('接在转发后面', () => {
     expect(bodies.map((b) => JSON.parse(b) as unknown)).toEqual([{ step: 'verify', outcome: 'ok', game: 'endfield', cell: await cellOf('endfield', UID) }])
     for (const secret of [UID, 'SECRET']) {
       expect(bodies.join()).not.toContain(secret)
-      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_cells')])).not.toContain(secret)
+      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_grid')])).not.toContain(secret)
     }
     // 游戏名不发给鹰角
     expect(upstream.mock.calls[0]![1].body).toBe(JSON.stringify(body))

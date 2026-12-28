@@ -249,7 +249,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL, all
   if (!token || !(await gate('check', { token, passkeys })).ok) return fail(401, 'unauthorized')
 
   if (route === 'POST logout') return relay(await gate('logout', {}))
-  if (route === 'GET stats') return relay(await stub(env.STATS).fetch('https://internal/history'))
+  if (route === 'GET stats') return relay(await stub(env.STATS).fetch(`https://internal/history${url.search}`))
   // 统计口径（一期几天、从哪天切、连续几期没来算流失）由查询参数给出，在存储里算好再返回
   if (route === 'GET churn') return relay(await stub(env.STATS).fetch(`https://internal/churn${url.search}`))
   if (route === 'GET feedback') return relay(await stub(feedback).fetch('https://internal/list'))

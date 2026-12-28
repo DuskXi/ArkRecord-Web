@@ -88,17 +88,28 @@ export function parseSyncRecord(body: unknown): SyncRecord | null {
 // ───────────── 存储（在 stats.ts 的 UsageStats 里） ─────────────
 
 export function initSyncSchema(sql: SqlLike): void {
-  // 哪天、哪个游戏、哪一格、同步了几次。没有别的列
-  sql.exec('CREATE TABLE IF NOT EXISTS sync_cells (day TEXT NOT NULL, game TEXT NOT NULL, cell INTEGER NOT NULL, times INTEGER NOT NULL, PRIMARY KEY (day, game, cell))')
+  // 一天一个游戏一行，没有别的列。cells 固定 CELLS 个字符，第 n 个字符是第 n 格这天同步了几次（DIGITS，最多记到 63）。
+  // 大小和人数无关：13 周、两个游戏一共 182 行，不到 100 KB
+  sql.exec('CREATE TABLE IF NOT EXISTS sync_grid (day TEXT NOT NULL, game TEXT NOT NULL, cells TEXT NOT NULL, PRIMARY KEY (day, game))')
 }
+
+const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_'
+const EMPTY = '0'.repeat(CELLS)
 
 const bump = (sql: SqlLike, scope: string, key: string) =>
   sql.exec('INSERT INTO counters (scope, key, value) VALUES (?, ?, 1) ON CONFLICT (scope, key) DO UPDATE SET value = value + 1', scope, key)
 const save = (sql: SqlLike, scope: string, key: string, value: number) =>
   sql.exec('INSERT INTO counters (scope, key, value) VALUES (?, ?, ?) ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value', scope, key, value)
-/** 一段日子里（不含 to 那天）大约有多少个不同的账号 */
-const accountsIn = (sql: SqlLike, game: string, from: string, to: string) =>
-  estimate(Number(sql.exec('SELECT COUNT(DISTINCT cell) AS n FROM sync_cells WHERE game = ? AND day >= ? AND day < ?', game, from, to).toArray()[0]!.n))
+/** 从 from 到 to（不含）每天的格子 */
+const grids = (sql: SqlLike, game: string, from: string, to: string) =>
+  sql.exec('SELECT day, cells FROM sync_grid WHERE game = ? AND day >= ? AND day < ? ORDER BY day', game, from, to).toArray() as { day: string; cells: string }[]
+/** 这几天里有人的格子数，换算成账号数 */
+function accountsOf(days: readonly { cells: string }[]): number {
+  let used = 0
+  for (let i = 0; i < CELLS; i++) if (days.some((d) => d.cells[i] !== '0')) used++
+  return estimate(used)
+}
+const accountsIn = (sql: SqlLike, game: string, from: string, to: string) => accountsOf(grids(sql, game, from, to))
 
 const monthStart = (day: string) => `${day.slice(0, 7)}-01`
 
@@ -106,14 +117,14 @@ const monthStart = (day: string) => `${day.slice(0, 7)}-01`
 export function rollSync(sql: SqlLike, today: string): void {
   if (Number(sql.exec("SELECT value FROM counters WHERE scope = 'sync-meta' AND key = 'rolled'").toArray()[0]?.value) === dayNumber(today)) return
   const saved = (scope: string, game: string) => sql.exec('SELECT 1 FROM counters WHERE scope = ? AND key = ?', scope, `accounts:${game}`).toArray().length > 0
-  for (const row of sql.exec('SELECT DISTINCT day, game FROM sync_cells WHERE day < ?', today).toArray()) {
+  for (const row of sql.exec('SELECT DISTINCT day, game FROM sync_grid WHERE day < ?', today).toArray()) {
     const [day, game] = [String(row.day), String(row.game)]
     if (!saved(`sync-day:${day}`, game)) save(sql, `sync-day:${day}`, `accounts:${game}`, accountsIn(sql, game, day, addDays(day, 1)))
     const month = monthStart(day)
     const next = monthStart(addDays(month, 31))
     if (next <= today && !saved(`sync-month:${month.slice(0, 7)}`, game)) save(sql, `sync-month:${month.slice(0, 7)}`, `accounts:${game}`, accountsIn(sql, game, month, next))
   }
-  sql.exec('DELETE FROM sync_cells WHERE day < ?', addDays(today, -KEEP_DAYS))
+  sql.exec('DELETE FROM sync_grid WHERE day < ?', addDays(today, -KEEP_DAYS))
   save(sql, 'sync-meta', 'rolled', dayNumber(today))
 }
 
@@ -121,11 +132,14 @@ export function recordSync(sql: SqlLike, record: SyncRecord, today: string): voi
   rollSync(sql, today)
   bump(sql, `sync-day:${today}`, `${record.step}:${record.outcome}`)
   if (record.game === undefined || record.cell === undefined || record.outcome !== 'ok') return
-  sql.exec('INSERT INTO sync_cells (day, game, cell, times) VALUES (?, ?, ?, 1) ON CONFLICT (day, game, cell) DO UPDATE SET times = times + 1', today, record.game, record.cell)
+  const cells = grids(sql, record.game, today, addDays(today, 1))[0]?.cells ?? EMPTY
+  const next = DIGITS[Math.min(DIGITS.indexOf(cells[record.cell]!) + 1, DIGITS.length - 1)]!
+  const updated = cells.slice(0, record.cell) + next + cells.slice(record.cell + 1)
+  sql.exec('INSERT INTO sync_grid (day, game, cells) VALUES (?, ?, ?) ON CONFLICT (day, game) DO UPDATE SET cells = excluded.cells', today, record.game, updated)
 }
 
 /** 还有没有要清理的格子：有就继续定每天的闹钟 */
-export const hasCells = (sql: SqlLike): boolean => sql.exec('SELECT 1 FROM sync_cells LIMIT 1').toArray().length > 0
+export const hasCells = (sql: SqlLike): boolean => sql.exec('SELECT 1 FROM sync_grid LIMIT 1').toArray().length > 0
 
 /** 今天、这个月到现在为止的数字（过完的在 counters 里）。不返回格子 */
 export function liveSync(sql: SqlLike, today: string): Record<string, Record<string, number>> {
@@ -174,27 +188,30 @@ export function churn(sql: SqlLike, today: string, { length, missed, end }: Chur
   rollSync(sql, today)
   const out: Record<string, PeriodRow[]> = {}
   for (const game of SYNC_GAMES) {
-    const first = sql.exec('SELECT MIN(day) AS day FROM sync_cells WHERE game = ?', game).toArray()[0]?.day
     out[game] = []
-    if (typeof first !== 'string') continue
+    // 一次读出来，后面都在内存里算
+    const all = grids(sql, game, '', addDays(today, 1))
+    const first = all[0]?.day
+    if (!first) continue
+    const between = (from: string, to: string) => all.filter((d) => d.day >= from && d.day < to)
+    const accountsBetween = (from: string, to: string) => accountsOf(between(from, to))
     for (let to = end; addDays(to, -length) >= first; to = addDays(to, -length)) {
       const from = addDays(to, -length)
-      const cells = sql.exec('SELECT COUNT(*) AS days, SUM(times) AS times FROM sync_cells WHERE game = ? AND day >= ? AND day < ? GROUP BY cell', game, from, to).toArray()
-      const accounts = estimate(cells.length)
-      const share = (test: (days: number) => boolean) => Math.round((cells.filter((c) => test(Number(c.days))).length / Math.max(cells.length, 1)) * accounts)
-      const row: PeriodRow = {
-        from,
-        to,
-        accounts,
-        times: cells.reduce((n, c) => n + Number(c.times), 0),
-        days1: share((d) => d === 1),
-        days2: share((d) => d >= 2 && d <= 5),
-        days6: share((d) => d >= 6),
+      const days = between(from, to)
+      const used: number[] = []
+      let times = 0
+      for (let i = 0; i < CELLS; i++) {
+        const counts = days.map((d) => DIGITS.indexOf(d.cells[i]!)).filter((n) => n > 0)
+        if (counts.length) used.push(counts.length)
+        times += counts.reduce((n, c) => n + c, 0)
       }
+      const accounts = estimate(used.length)
+      const share = (test: (days: number) => boolean) => Math.round((used.filter(test).length / Math.max(used.length, 1)) * accounts)
+      const row: PeriodRow = { from, to, accounts, times, days1: share((d) => d === 1), days2: share((d) => d >= 2 && d <= 5), days6: share((d) => d >= 6) }
       const before = addDays(from, -length)
-      if (before >= first) row.fresh = Math.max(0, accountsIn(sql, game, before, to) - accountsIn(sql, game, before, from))
+      if (before >= first) row.fresh = Math.max(0, accountsBetween(before, to) - accountsBetween(before, from))
       const until = addDays(to, missed * length)
-      if (until <= today) row.gone = Math.max(0, accountsIn(sql, game, from, until) - accountsIn(sql, game, to, until))
+      if (until <= today) row.gone = Math.max(0, accountsBetween(from, until) - accountsBetween(to, until))
       out[game].push(row)
     }
   }

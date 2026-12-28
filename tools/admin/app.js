@@ -362,7 +362,7 @@ const VIEWS = { stats, sync, feedback, cloudflare }
 /** 同步页的数据就在统计接口里，不单独请求 */
 const SOURCE = { sync: 'stats' }
 const sourceOf = (name) => SOURCE[name] ?? name
-const REFRESH_MS = 20_000
+const REFRESH_MS = 30_000
 /** 每一页的数据、错误、是否正在读、上次更新时间 */
 let pages = {}
 /** 换网站、退出登录后加一：之前发出的请求回来时丢掉 */
@@ -398,7 +398,12 @@ async function load(view) {
       // 读的过程中又改了口径：再读一次
       if (query !== JSON.stringify(standard)) setTimeout(() => void load('churn'))
     }
-    else update(name, mine, await call('GET', name))
+    else if (name === 'stats' && page.data) {
+      // 过完的日子不会再变：以后只取昨天和今天的，合并进已有的
+      const since = new Date(Date.now() + 8 * 3_600_000 - 86_400_000).toISOString().slice(0, 10)
+      const recent = await call('GET', `stats?since=${since}`)
+      update(name, mine, { ...page.data, ...recent })
+    } else update(name, mine, await call('GET', name))
     page.error = ''
   } catch (error) {
     page.error = error.message
