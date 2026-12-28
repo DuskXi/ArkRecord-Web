@@ -133,46 +133,49 @@ describe('存储', () => {
     expect(read(sql, today)).toEqual(history)
   })
 
-  it('周桶从星期一开始，不跨月', () => {
-    // 2027-01-04 是星期一；2027-02-01 也是星期一；2027-03-01 是星期一；2027-04-01 是星期四
-    expect(['2027-01-01', '2027-01-03', '2027-01-04', '2027-01-10', '2027-03-31', '2027-04-01', '2027-04-05'].map(weekStart)).toEqual([
-      '2027-01-01', '2027-01-01', '2027-01-04', '2027-01-04', '2027-03-29', '2027-04-01', '2027-04-05',
+  it('周桶从星期一开始，跨月、跨年也是完整的一周', () => {
+    // 2027-01-04 是星期一
+    expect(['2027-01-01', '2027-01-03', '2027-01-04', '2027-01-10', '2027-03-31', '2027-04-01'].map(weekStart)).toEqual([
+      '2026-12-28', '2026-12-28', '2027-01-04', '2027-01-04', '2027-03-29', '2027-03-29',
     ])
   })
 
-  it('逐级降级：天 13 周、周到半年、月到一年半、年永久；每格的天数和次数一直不变，每天只在一处', () => {
+  it('每天的格子到期时同时计入周、月、年，三种桶各自和每天的数据严格相等；周留半年，月留一年半，年永久', () => {
     const sql = setup()
-    const total = { days: new Map<number, number>(), times: new Map<number, number>() }
     const LAST = 1100
+    /** 每天每格的次数，用来核对 */
+    const log: Map<number, number>[] = []
     for (let n = 0; n <= LAST; n++) {
       // 每天零点先整理，再记当天的
       rollSync(sql, day(n))
+      const today = new Map<number, number>()
       for (const [cell, times] of [[n % 7, 1], [100 + (n % 5), 3], [n % CELLS, 1]] as const) {
         for (let i = 0; i < times; i++) hit(sql, cell, day(n))
+        today.set(cell, (today.get(cell) ?? 0) + times)
       }
-      for (const cell of new Set([n % 7, 100 + (n % 5), n % CELLS])) total.days.set(cell, (total.days.get(cell) ?? 0) + 1)
-      for (const [cell, times] of [[n % 7, 1], [100 + (n % 5), 3], [n % CELLS, 1]] as const) total.times.set(cell, (total.times.get(cell) ?? 0) + times)
+      log.push(today)
     }
-    const buckets = rows(sql, 'sync_bucket') as { tier: string; start: string; days: string; times: string }[]
-    const starts = (tier: string) => buckets.filter((b) => b.tier === tier).map((b) => b.start).toSorted()
     const today = day(LAST)
-    const age = (start: string) => (Date.parse(today) - Date.parse(start)) / 86_400_000
     expect(rows(sql, 'sync_grid')).toHaveLength(92)
-    expect(age(starts('week')[0]!)).toBeLessThanOrEqual(182)
-    expect(age(starts('month')[0]!)).toBeLessThanOrEqual(18 * 31 + 31)
-    expect(age(starts('month')[0]!)).toBeGreaterThan(500)
-    expect(starts('year')).toEqual(['2026-01-01', '2027-01-01', '2028-01-01'])
-    // 三年下来总共也没有几行
-    expect(buckets.length).toBeLessThan(45)
-
-    const sum = (key: 'days' | 'times') => {
-      const out = Array.from({ length: CELLS }, () => 0)
-      for (const b of buckets) unpack(b[key]).forEach((v, i) => (out[i]! += v))
-      for (const g of rows(sql, 'sync_grid')) [...String(g.cells)].forEach((c, i) => (out[i]! += key === 'days' ? Number(c !== '0') : Number(c)))
-      return out
+    const buckets = rows(sql, 'sync_bucket') as { tier: string; start: string; days: string; times: string }[]
+    const keyOf = { week: weekStart, month: (d: string) => `${d.slice(0, 7)}-01`, year: (d: string) => `${d.slice(0, 4)}-01-01` }
+    const expired = log.map((cells, n) => ({ date: day(n), cells })).filter(({ date }) => date < day(LAST - 91))
+    for (const b of buckets) {
+      const mine = expired.filter(({ date }) => keyOf[b.tier as keyof typeof keyOf](date) === b.start)
+      const cells = Array.from({ length: CELLS }, (_, i) => mine.map((d) => d.cells.get(i) ?? 0))
+      expect(unpack(b.days), `${b.tier} ${b.start}`).toEqual(cells.map((c) => c.filter(Boolean).length))
+      expect(unpack(b.times), `${b.tier} ${b.start}`).toEqual(cells.map((c) => c.reduce((x, y) => x + y, 0)))
     }
-    for (const key of ['days', 'times'] as const) expect(sum(key)).toEqual(Array.from({ length: CELLS }, (_, i) => total[key].get(i) ?? 0))
-    // 再整理一次不会重复合并
+    const starts = (tier: string) => buckets.filter((b) => b.tier === tier).map((b) => b.start).toSorted()
+    const age = (start: string) => (Date.parse(today) - Date.parse(start)) / 86_400_000
+    // 今天是 2030-01-04：2029 年的桶当年就有，不用等月桶到期
+    expect(starts('year')).toEqual(['2026-01-01', '2027-01-01', '2028-01-01', '2029-01-01'])
+    // 半年、一年半以内的一个不少，更早的删掉
+    expect(age(starts('week')[0]!)).toBeGreaterThanOrEqual(182)
+    expect(age(starts('week')[0]!)).toBeLessThan(189)
+    expect(starts('month')[0]).toBe('2028-07-01')
+    expect(buckets.length).toBeLessThan(45)
+    // 再整理一次不会重复计入
     rollSync(sql, today)
     expect(rows(sql, 'sync_bucket')).toEqual(buckets)
   })

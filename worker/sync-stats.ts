@@ -7,7 +7,7 @@
  *      几亿个可能的 UID 落在 512 个格子里，每格对应上百万个，没有任何办法（包括我们自己）从格子号算回 UID；
  *   2. 每格每天只记一个次数，不记时间、IP、token；两个游戏分开记，不关联。
  *      就算有人把某一格和某个人对上，能知道的也只是这个人哪天用过本站、同步了几次；
- *   3. 越旧越粗：每天的格子留 13 周，之后并成周桶（到半年）、月桶（到一年半）、年桶（一直保留），
+ *   3. 越旧越粗：每天的格子留 13 周，到期时计入周桶（留半年）、月桶（留一年半）、年桶（一直保留），
  *      桶里每格只有“活跃几天、同步几次”，看不出是哪几天；
  *   4. 任何接口都只返回算好的数字，不返回格子。
  * 不同的账号会落在同一格，所以按空格的比例换算（linear counting）：512 格时 120 个账号的误差约 ±4，300 个约 ±10。
@@ -21,9 +21,9 @@ export type SyncGame = (typeof SYNC_GAMES)[number]
 export const CELLS = 512
 /** 每天的格子保留多久：13 周 */
 export const KEEP_DAYS = 91
-/** 周桶到多旧为止，之后并进月桶 */
+/** 周桶留到多旧为止 */
 const WEEK_DAYS = 182
-/** 月桶到多旧为止，之后并进年桶 */
+/** 月桶留到多旧为止 */
 const MONTHS = 18
 const DAY = 86_400_000
 
@@ -133,7 +133,7 @@ export function rollSync(sql: SqlLike, today: string): void {
   demote(sql, today)
 }
 
-// ───────────── 降级：天 → 周 → 月 → 年 ─────────────
+// ───────────── 降级：天 → 周、月、年 ─────────────
 
 type Tier = 'week' | 'month' | 'year'
 
@@ -141,11 +141,8 @@ type Tier = 'week' | 'month' | 'year'
 const pack = (counts: readonly number[]) => counts.map((n) => DIGITS[Math.min(n, 4095) >> 6]! + DIGITS[Math.min(n, 4095) & 63]!).join('')
 export const unpack = (text: string) => Array.from({ length: CELLS }, (_, i) => DIGITS.indexOf(text[i * 2]!) * 64 + DIGITS.indexOf(text[i * 2 + 1]!))
 
-/** 周桶从星期一开始，但不跨月（月底切开），这样周并进月、月并进年都严格相等 */
-export function weekStart(day: string): string {
-  const monday = addDays(day, -((dayNumber(day) + 3) % 7))
-  return monday < monthStart(day) ? monthStart(day) : monday
-}
+/** 这一天所在那一周的星期一 */
+export const weekStart = (day: string) => addDays(day, -((dayNumber(day) + 3) % 7))
 
 function monthsAgo(today: string, n: number): string {
   const date = new Date(`${monthStart(today)}T00:00:00Z`)
@@ -167,25 +164,24 @@ function addTo(sql: SqlLike, tier: Tier, start: string, game: string, days: read
 }
 
 /**
- * 到期的并进粗一级的桶，再从原来那一级删掉：同一天的数据任何时候都只在一处。
- * 中间没有 await，Durable Object 会把这些写入作为一个整体提交，不会并了一半。
+ * 每天的格子到期时，同时计入它所在的周、月、年，再删掉。三种桶都直接来自每天的数据，不互相转换，
+ * 所以周桶总是完整的一周，跨月的那一周也不影响月桶；到期的周桶、月桶直接删，数据已经在更粗的桶里。
+ * 最近 13 周还没有计入桶：算最近的周、月时要从每天的格子算。
+ * 中间没有 await，Durable Object 会把这些写入作为一个整体提交，不会只计了一半。
  */
 function demote(sql: SqlLike, today: string): void {
-  const dayLimit = addDays(today, -KEEP_DAYS)
-  for (const r of sql.exec('SELECT day, game, cells FROM sync_grid WHERE day < ? ORDER BY day', dayLimit).toArray()) {
+  const limit = addDays(today, -KEEP_DAYS)
+  for (const r of sql.exec('SELECT day, game, cells FROM sync_grid WHERE day < ? ORDER BY day', limit).toArray()) {
+    const [day, game] = [String(r.day), String(r.game)]
     const times = [...String(r.cells)].map((c) => DIGITS.indexOf(c))
-    addTo(sql, 'week', weekStart(String(r.day)), String(r.game), times.map((n) => (n > 0 ? 1 : 0)), times)
+    const days = times.map((n) => (n > 0 ? 1 : 0))
+    addTo(sql, 'week', weekStart(day), game, days, times)
+    addTo(sql, 'month', monthStart(day), game, days, times)
+    addTo(sql, 'year', `${day.slice(0, 4)}-01-01`, game, days, times)
   }
-  sql.exec('DELETE FROM sync_grid WHERE day < ?', dayLimit)
-
-  const move = (from: Tier, to: Tier, limit: string, startOf: (start: string) => string) => {
-    for (const r of sql.exec('SELECT start, game, days, times FROM sync_bucket WHERE tier = ? AND start < ? ORDER BY start', from, limit).toArray()) {
-      addTo(sql, to, startOf(String(r.start)), String(r.game), unpack(String(r.days)), unpack(String(r.times)))
-    }
-    sql.exec('DELETE FROM sync_bucket WHERE tier = ? AND start < ?', from, limit)
-  }
-  move('week', 'month', addDays(today, -WEEK_DAYS), monthStart)
-  move('month', 'year', monthsAgo(today, MONTHS), (start) => `${start.slice(0, 4)}-01-01`)
+  sql.exec('DELETE FROM sync_grid WHERE day < ?', limit)
+  sql.exec("DELETE FROM sync_bucket WHERE tier = 'week' AND start < ?", weekStart(addDays(today, -WEEK_DAYS)))
+  sql.exec("DELETE FROM sync_bucket WHERE tier = 'month' AND start < ?", monthsAgo(today, MONTHS))
 }
 
 export function recordSync(sql: SqlLike, record: SyncRecord, today: string): void {
