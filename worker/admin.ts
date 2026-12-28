@@ -2,7 +2,8 @@
  * 作者专用的管理接口 /api/admin/*：查看使用统计的历史计数、查看和回复站内反馈。客户端在 tools/admin（只在作者电脑上运行）。
  *
  * 登录只用安全密钥（WebAuthn，YubiKey 等），没有密码：
- *   - 登记过的公钥放在 Worker secret ADMIN_PASSKEYS 里（只能在 Cloudflare 后台设置），接口不提供登记功能；没有设置时整个 /api/admin 返回 404；
+ *   - 登记过的公钥放在 Worker secret 里（只能在 Cloudflare 后台设置），接口不提供登记功能；没有设置时整个 /api/admin 返回 404。
+ *     每把密钥一条，名称是 ADMIN_PASSKEYS 或 ADMIN_PASSKEYS_ 加后缀：secret 保存后看不到内容，放在同一条里就没法再加第二把；
  *   - 只接受来源为 ADMIN_ORIGIN 的签名。这个域名没有解析、也没有网页，只有 tools/admin 在本机用它；
  *     所以本站或其他子域名的网页即使被注入脚本，诱导作者碰了安全密钥，得到的签名也不能用来登录；
  *   - 必须验证 PIN（user verification）；挑战 2 分钟内有效、只能用一次；签名计数倒退时拒绝（密钥可能被复制）；
@@ -24,7 +25,7 @@ export interface Passkey {
   name?: string
 }
 
-/** 读取 ADMIN_PASSKEYS：[{ id, publicKey, name }]；没有设置或格式不对时返回空（等于关闭管理接口） */
+/** 读取一条 ADMIN_PASSKEYS：[{ id, publicKey, name }]；没有设置或格式不对时返回空 */
 export function parsePasskeys(text: string | undefined): Passkey[] {
   if (!text) return []
   try {
@@ -37,6 +38,11 @@ export function parsePasskeys(text: string | undefined): Passkey[] {
 }
 
 const isB64 = (v: unknown, max = 2048): v is string => typeof v === 'string' && v.length > 0 && v.length <= max && /^[\w-]+$/.test(v)
+
+/** 所有登记的密钥；某一条格式不对时只忽略那一条 */
+export function registeredPasskeys(env: object): Passkey[] {
+  return Object.entries(env).flatMap(([name, value]) => (/^ADMIN_PASSKEYS(_\w+)?$/.test(name) && typeof value === 'string' ? parsePasskeys(value) : []))
+}
 
 export interface Assertion {
   id: string
@@ -199,7 +205,7 @@ export async function adminGate(sql: SqlLike, pathname: string, request: Request
 const stub = (ns: DurableObjectNamespace, name = 'global') => ns.get(ns.idFromName(name))
 
 export interface AdminEnv {
-  /** 登记的安全密钥（公钥），见文件开头。在 Cloudflare 后台设置，不进仓库 */
+  /** 登记的安全密钥（公钥），见文件开头；另外还有 ADMIN_PASSKEYS_2 这样带后缀的。在 Cloudflare 后台设置，不进仓库 */
   ADMIN_PASSKEYS?: string
   STATS?: DurableObjectNamespace
   FEEDBACK?: DurableObjectNamespace
@@ -211,7 +217,7 @@ const NO_STORE = { 'cache-control': 'no-store', 'x-content-type-options': 'nosni
 const fail = (status: number, code: string) => Response.json({ error: code }, { status, headers: NO_STORE })
 
 export async function handleAdmin(request: Request, env: AdminEnv, url: URL, allow: () => Promise<boolean>): Promise<Response> {
-  const passkeys = parsePasskeys(env.ADMIN_PASSKEYS)
+  const passkeys = registeredPasskeys(env)
   if (!passkeys.length || !env.STATS || !env.FEEDBACK) return fail(404, 'not_found')
   if (!(await allow())) return fail(429, 'rate_limited')
 
