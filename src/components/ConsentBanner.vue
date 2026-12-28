@@ -37,7 +37,7 @@ const app = useAppStore()
         </li>
       </ul>
       <p class="mt-2 text-xs leading-relaxed text-muted">
-        另外，无论怎么选，从鹰角同步时服务器都会计一次数，UID 只用来去重、不保存。这不影响你浏览器里的任何内容，也不会多发请求。
+        另外，无论怎么选，从鹰角同步时服务器都会计一次数，主要用于了解服务器负载、提前扩容；UID 只用来去重、不保存。这不影响你浏览器里的任何内容，也不会多发请求。
       </p>
       <div class="mt-3 flex flex-wrap justify-end gap-2">
         <UButton label="仅必要" color="neutral" variant="outline" size="sm" @click="app.setConsent('essential')" />
