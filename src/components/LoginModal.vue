@@ -4,9 +4,10 @@ import { makeAccountId } from '@/lib/archive'
 import { db } from '@/lib/db'
 import { type Binding, grantOAuthToken, listBindings, parseAccountToken } from '@/lib/hg/auth'
 import { HgError } from '@/lib/hg/client'
-import { canRememberTokens, tokensInKeychain } from '@/lib/token-vault'
+import { applyRelogin, bindingInfo } from '@/lib/relogin'
+import { canRememberTokens, forgetToken, tokensInKeychain } from '@/lib/token-vault'
 import { desktopBridge, isRpcErrorObject } from '@/lib/transport'
-import { GAME_LABEL } from '@/lib/types'
+import { type Account, GAME_LABEL } from '@/lib/types'
 import { useAppStore } from '@/stores/app'
 import { useSyncStore } from '@/stores/sync'
 
@@ -40,9 +41,19 @@ const roleItems = computed(() =>
   bindings.value.map((b) => ({
     value: bindingKey(b),
     label: b.nickName,
-    description: `${GAME_LABEL[b.game]} · UID ${b.uid}${b.channelName ? ` · ${b.channelName}` : ''}`,
+    description: `${GAME_LABEL[b.game]} · UID ${b.uid}${b.channelName ? ` · ${b.channelName}` : ''}${isAdded(bindingKey(b)) ? ' · 已添加' : ''}`,
   })),
 )
+const isAdded = (id: string) => app.accounts.some((a) => a.id === id)
+const adds = computed(() => selected.value.some((id) => !isAdded(id)))
+
+/** 登录过期后重新登录时，是哪个账号；添加账号时为 null */
+const target = computed(() => app.reloginFor)
+const title = computed(() => (target.value ? '重新登录' : step.value === 'token' ? '添加账号' : '选择账号'))
+const description = computed(() => {
+  if (target.value) return `登录后继续同步 ${target.value.nickName}（${GAME_LABEL[target.value.game]}）。已有的记录都还在，不受影响。`
+  return step.value === 'token' ? '使用鹰角网络通行证登录，同时支持明日方舟与终末地。' : '可以同时选择多个。已添加的账号只更新登录并同步，记录不受影响。'
+})
 
 watch(
   () => app.loginOpen,
@@ -53,7 +64,7 @@ watch(
       loginToken.value = ''
       error.value = ''
       bindings.value = []
-    }
+    } else app.reloginFor = null
   },
 )
 
@@ -105,6 +116,10 @@ async function verify() {
       error.value = '这个通行证下没有找到明日方舟或终末地的角色。B 服角色需要先在鹰角通行证中绑定。'
       return
     }
+    if (target.value) {
+      await relogin(target.value, found, token.value)
+      return
+    }
     bindings.value = found
     selected.value = found.map(bindingKey)
     step.value = 'roles'
@@ -122,6 +137,17 @@ async function verify() {
   }
 }
 
+/** 不用再选角色：更新这个账号的登录，接着同步它 */
+async function relogin(account: Account, found: Binding[], newToken: string) {
+  const updated = await applyRelogin(account, found, newToken, remember.value)
+  if (!updated) {
+    error.value = `这个通行证下没有 ${account.nickName}（UID ${account.uid}）。请换成绑定了它的通行证登录；要添加其他账号，请关掉这个窗口，再点“添加账号”。`
+    return
+  }
+  app.loginOpen = false
+  void sync.sync(updated, { token: newToken })
+}
+
 function bindingKey(b: Binding) {
   return makeAccountId(b.game, b.uid)
 }
@@ -135,17 +161,16 @@ async function confirm() {
       const id = bindingKey(b)
       const existing = await db.accounts.get(id)
       await db.accounts.put({
+        ...existing,
         id,
         game: b.game,
         uid: b.uid,
         nickName: b.nickName,
-        channelName: b.channelName,
-        isOfficial: b.isOfficial,
         createdAt: existing?.createdAt ?? Date.now(),
-        lastSyncAt: existing?.lastSyncAt,
-        metaAt: Date.now(),
+        ...bindingInfo(b, existing),
         accountToken: remember.value ? token.value : undefined,
       })
+      if (!remember.value) forgetToken(id)
     }
     const first = chosen.find((b) => b.game === app.game) ?? chosen[0]
     app.loginOpen = false
@@ -166,8 +191,8 @@ async function confirm() {
 <template>
   <UModal
     v-model:open="app.loginOpen"
-    :title="step === 'token' ? '添加账号' : '选择要添加的角色'"
-    :description="step === 'token' ? '使用鹰角网络通行证登录，同时支持明日方舟与终末地。' : '可以同时添加多个角色。'"
+    :title="title"
+    :description="description"
     :ui="{ content: 'sm:max-w-xl' }"
   >
     <template #body>
@@ -226,6 +251,8 @@ async function confirm() {
         />
         <p v-if="raw && !token" class="text-xs text-error">没有识别出 token，请复制页面上的全部内容。</p>
 
+        <USwitch v-if="target" v-model="remember" label="记住登录" :disabled="!canRemember" :description="rememberDescription" />
+
         <UAlert v-if="error" color="error" variant="subtle" icon="i-lucide-circle-alert" :description="error" />
 
         <UAlert
@@ -254,10 +281,10 @@ async function confirm() {
     <template #footer>
       <div class="flex w-full justify-end gap-2">
         <UButton v-if="step === 'roles'" label="上一步" color="neutral" variant="ghost" @click="step = 'token'" />
-        <UButton v-if="step === 'token'" label="验证" :disabled="!token" :loading="verifying" icon="i-lucide-arrow-right" trailing @click="verify" />
+        <UButton v-if="step === 'token'" :label="target ? '登录并同步' : '验证'" :disabled="!token" :loading="verifying" icon="i-lucide-arrow-right" trailing @click="verify" />
         <UButton
           v-else
-          label="添加并同步"
+          :label="adds ? '添加并同步' : '更新登录并同步'"
           icon="i-lucide-refresh-cw"
           :disabled="!selected.length"
           :loading="adding"

@@ -13,7 +13,8 @@ import { dedupeBy, pickAkPull, planWrites } from './merge'
 import { coveredByModern, groupBySecond, LEGACY_MATCH_SECONDS, mergeAkPulls } from './sync/arknights'
 import { mergeRoster, type RosterInput } from './roster'
 import { efRarity, mergeEfPulls } from './sync/endfield'
-import type { Account, AkLedgerEntry, AkPull, EfPull, Game } from './types'
+import { listOriginals, mergeOriginals } from './originals'
+import type { Account, AkLedgerEntry, AkPull, EfPull, Game, OriginalRecord } from './types'
 
 /** 导出文件的格式版本（与程序版本号无关；导入时据此识别新版导出文件） */
 export const EXPORT_VERSION = 'v2.0'
@@ -41,6 +42,8 @@ export interface ExportFile {
     ledger?: { kind: 'stone' | 'recharge'; raw: unknown }[]
     /** 截图识别的已拥有干员（见 roster.ts） */
     roster?: ExportRoster[]
+    /** 记录的原始字段（见 originals.ts）；没有时省略，以前的版本导入时会忽略 */
+    originals?: ExportOriginal[]
   }[]
   endfield: {
     uid: string
@@ -50,21 +53,29 @@ export interface ExportFile {
     lang: 'zh-cn'
     list: Record<string, unknown>[]
     roster?: ExportRoster[]
+    /** 游戏内显示的 UID 和服务器（uid 是绑定信息里的编号） */
+    roleId?: string
+    serverId?: string
+    originals?: ExportOriginal[]
   }[]
 }
 
 export type ExportRoster = RosterInput
+export type ExportOriginal = Omit<OriginalRecord, 'accountId'>
 
 export function makeAccountId(game: Game, uid: string): string {
   return `${game}:${uid}`
 }
 
-async function ensureAccount(game: Game, uid: string, nickName: string, extra: Partial<Account> = {}): Promise<Account> {
+export async function ensureAccount(game: Game, uid: string, nickName: string, extra: Partial<Account> = {}): Promise<Account> {
   const id = makeAccountId(game, uid)
   const existing = await db.accounts.get(id)
   if (existing) {
     const patch: Partial<Account> = {}
     if (!existing.accountToken && extra.accountToken) patch.accountToken = extra.accountToken
+    for (const key of ['roleId', 'serverId', 'channelMasterId'] as const) {
+      if (existing[key] === undefined && extra[key] !== undefined) Object.assign(patch, { [key]: extra[key] })
+    }
     if (Object.keys(patch).length) await db.accounts.update(id, patch)
     return { ...existing, ...patch }
   }
@@ -175,6 +186,7 @@ export async function buildExport(version: string, accountIds?: string[]): Promi
         })),
         ledger: ledger.length ? ledger.map((l) => ({ kind: l.kind, raw: l.raw })) : undefined,
         roster: await exportRoster(account.id),
+        originals: await exportOriginals(account.id),
       })
     } else {
       const pulls = await db.efPulls.where('accountId').equals(account.id).toArray()
@@ -183,6 +195,8 @@ export async function buildExport(version: string, accountIds?: string[]): Promi
         uid: account.uid,
         nickName: account.nickName,
         channelName: account.channelName,
+        roleId: account.roleId,
+        serverId: account.serverId,
         timezone: 8,
         lang: 'zh-cn',
         list: pulls.map((p) => ({
@@ -200,10 +214,25 @@ export async function buildExport(version: string, accountIds?: string[]): Promi
           source: p.source,
         })),
         roster: await exportRoster(account.id),
+        originals: await exportOriginals(account.id),
       })
     }
   }
   return file
+}
+
+async function exportOriginals(accountId: string): Promise<ExportOriginal[] | undefined> {
+  const all = await listOriginals(accountId)
+  return all.length ? all.map(({ key, source, record, order }) => ({ key, source, record, ...(order === undefined ? {} : { order }) })) : undefined
+}
+
+function importOriginals(accountId: string, rows: unknown): OriginalRecord[] {
+  if (!Array.isArray(rows)) return []
+  return (rows as (Partial<ExportOriginal> | null)[]).flatMap((r) =>
+    r && typeof r.key === 'string' && r.key && typeof r.record === 'object' && r.record !== null && !Array.isArray(r.record)
+      ? [{ accountId, key: r.key, source: r.source === 'api' ? 'api' : 'import', record: r.record, ...(Number.isSafeInteger(r.order) ? { order: r.order } : {}) } as const]
+      : [],
+  )
 }
 
 async function exportRoster(accountId: string): Promise<ExportRoster[] | undefined> {
@@ -274,10 +303,14 @@ export async function importExportFile(file: ExportFile): Promise<ImportSummary>
     }
     summary.ledger += await mergeLedger(ledger)
     await mergeRoster(account.id, importRoster(entry.roster))
+    await mergeOriginals(account.id, importOriginals(account.id, entry.originals))
   }
   const efMeta = file.endfield.length ? await loadEfMeta() : undefined
   for (const entry of file.endfield) {
-    const account = await ensureAccount('endfield', entry.uid, entry.nickName, { channelName: entry.channelName })
+    const account = await ensureAccount('endfield', entry.uid, entry.nickName, {
+      channelName: entry.channelName,
+      ...(entry.roleId ? { roleId: entry.roleId, serverId: entry.serverId } : {}),
+    })
     summary.accounts++
     const pulls: EfPull[] = entry.list.map((raw) => {
       const r = raw as Record<string, string | number | boolean | undefined>
@@ -303,6 +336,7 @@ export async function importExportFile(file: ExportFile): Promise<ImportSummary>
     })
     summary.pulls += await mergeEfPulls(account.id, pulls)
     await mergeRoster(account.id, importRoster(entry.roster))
+    await mergeOriginals(account.id, importOriginals(account.id, entry.originals))
   }
   return summary
 }
@@ -317,9 +351,10 @@ export async function createSnapshot(reason: string, version: string): Promise<v
 
 /** 删除本地账号及其记录；云同步只删除这台设备上的状态和钥匙，不动云端（云端要在“云同步”里单独删除） */
 export async function deleteAccountData(accountId: string): Promise<void> {
-  await db.transaction('rw', [db.accounts, db.akPulls, db.efPulls, db.akLedger, db.cloud, db.roster], async () => {
+  await db.transaction('rw', [db.accounts, db.akPulls, db.efPulls, db.akLedger, db.cloud, db.roster, db.originals], async () => {
     await db.akPulls.where('accountId').equals(accountId).delete()
     await db.roster.where('accountId').equals(accountId).delete()
+    await db.originals.where('accountId').equals(accountId).delete()
     await db.efPulls.where('accountId').equals(accountId).delete()
     await db.akLedger.where('accountId').equals(accountId).delete()
     await db.cloud.delete(accountId)

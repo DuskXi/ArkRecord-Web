@@ -188,3 +188,47 @@ it('never stores a token value in IndexedDB, whatever the write path', async () 
   const raw = JSON.stringify(await rawAccounts(db))
   expect(raw).not.toContain('FAKE_')
 })
+
+describe('重新登录（relogin.ts）经过钥匙串', () => {
+  const setup = async () => {
+    vi.resetModules()
+    const { store } = fakeBridge(true, { 'arknights:1': 'FAKE_OLD', 'endfield:2': 'FAKE_OLD' })
+    const { db } = await import('./db')
+    const vault = await import('./token-vault')
+    await db.delete()
+    await db.open()
+    await vault.initTokenVault(db.accounts)
+    await db.accounts.bulkPut([account('arknights:1', { accountToken: 'FAKE_OLD', syncUser: { id: 'a'.repeat(32), createdAt: 1 } }), { ...account('endfield:2', { accountToken: 'FAKE_OLD' }), game: 'endfield' }])
+    const { applyRelogin } = await import('./relogin')
+    const target = (await db.accounts.get('arknights:1'))!
+    const bindings = [{ game: 'arknights' as const, uid: '1', nickName: '新名' }, { game: 'endfield' as const, uid: '2', nickName: '新名', roleId: '9', serverId: '1' }]
+    return { db, store, run: (remember: boolean) => applyRelogin(target, bindings, 'FAKE_NEW', remember) }
+  }
+
+  it('新 token 写进钥匙串，不进 IndexedDB；同步识别码还在', async () => {
+    const { db, store, run } = await setup()
+    expect(await run(true)).toMatchObject({ accountToken: 'FAKE_NEW', nickName: '新名', syncUser: { id: 'a'.repeat(32) } })
+    await flush()
+    expect(store).toEqual({ 'arknights:1': 'FAKE_NEW', 'endfield:2': 'FAKE_NEW' })
+    expect(JSON.stringify(await rawAccounts(db))).not.toContain('FAKE_')
+    expect((await db.accounts.get('endfield:2'))?.roleId).toBe('9')
+  })
+
+  it('只把账号记录里的 token 改成空，钩子看不出变化，删不掉钥匙串里的：清除时必须调用 forgetToken', async () => {
+    const { db, store } = await setup()
+    await db.accounts.update('arknights:1', { accountToken: undefined })
+    await flush()
+    expect(store['arknights:1']).toBe('FAKE_OLD')
+    ;(await import('./token-vault')).forgetToken('arknights:1')
+    await flush()
+    expect(store['arknights:1']).toBeUndefined()
+    expect((await db.accounts.get('arknights:1'))?.accountToken).toBeUndefined()
+  })
+
+  it('不记住登录时，从钥匙串里删掉过期的 token', async () => {
+    const { store, run } = await setup()
+    expect((await run(false))?.accountToken).toBeUndefined()
+    await flush()
+    expect(store).toEqual({})
+  })
+})

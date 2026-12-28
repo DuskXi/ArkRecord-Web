@@ -5,6 +5,7 @@ import CloudSyncPanel from '@/components/cloud/CloudSyncPanel.vue'
 import PageShell from '@/components/shell/PageShell.vue'
 import SectionHeader from '@/components/ui/SectionHeader.vue'
 import { useLiveQuery } from '@/composables/useLiveQuery'
+import { AKIGF_URL, buildAkigf, importAkigf, isAkigfFile } from '@/lib/akigf'
 import {
   buildExport,
   createSnapshot,
@@ -21,6 +22,7 @@ import { DEMO_ACCOUNT_ID, loadDemo } from '@/lib/demo'
 import { formatDateTime, formatNumber } from '@/lib/format'
 import { isLegacyExport, LEGACY_APP_PATH, type LegacyExport, parseLegacyExport, readLegacyLocalStorage } from '@/lib/legacy'
 import { loadAkMeta } from '@/lib/meta'
+import { forgetToken } from '@/lib/token-vault'
 import { type Account, GAME_LABEL } from '@/lib/types'
 import { APP_VERSION, useAppStore } from '@/stores/app'
 import { useRecords } from '@/composables/useRecords'
@@ -97,7 +99,22 @@ async function onFile(file: File | null | undefined) {
   if (!file) return
   try {
     const json = JSON.parse(await file.text()) as unknown
-    if (isExportFile(json)) {
+    if (isAkigfFile(json)) {
+      await createSnapshot(`导入 ${file.name} 之前`, APP_VERSION)
+      const s = await importAkigf(json)
+      const notes = [
+        ...(s.held ? [`${s.held} 条缺少序列号或类型未知，已保留、但不计入统计`] : []),
+        ...(s.invalid ? [`${s.invalid} 条格式不对，没有导入`] : []),
+        ...s.rejected,
+        ...(s.signed ? ['这是签名版档案，本站没有验证签名'] : []),
+      ]
+      toast.add({
+        title: s.accounts ? 'AKIGF 导入完成' : '没有导入任何账号',
+        description: [`${s.accounts} 个账号，新增 ${s.pulls} 条记录`, ...notes].join('；'),
+        color: s.invalid || s.rejected.length ? 'warning' : 'success',
+        ...(notes.length ? { duration: 15_000 } : {}),
+      })
+    } else if (isExportFile(json)) {
       await createSnapshot(`导入 ${file.name} 之前`, APP_VERSION)
       const s = await importExportFile(json)
       toast.add({ title: '导入完成', description: `${s.accounts} 个账号，新增 ${s.pulls} 条记录`, color: 'success' })
@@ -110,7 +127,7 @@ async function onFile(file: File | null | undefined) {
       }
       if (parsed.anonymous.official || parsed.anonymous.bilibili) pendingLegacy.value = parsed
     } else {
-      toast.add({ title: '无法识别的文件', description: '支持新版导出的 JSON 和旧版 ArkRecord 导出的 JSON。', color: 'error' })
+      toast.add({ title: '无法识别的文件', description: '支持新版导出的 JSON、旧版 ArkRecord 导出的 JSON，以及 AKIGF 档案。', color: 'error' })
     }
   } catch (e) {
     toast.add({ title: '导入失败', description: e instanceof Error ? e.message : String(e), color: 'error' })
@@ -140,6 +157,23 @@ async function migrateLocal() {
 // ── 导出 ──
 async function exportJson() {
   downloadFile(`ArkRecord_${dateStamp()}.json`, JSON.stringify(await buildExport(APP_VERSION), null, 2), 'application/json')
+}
+async function exportAkigf() {
+  const { file, skipped, needSync } = await buildAkigf(APP_VERSION)
+  const count = file.arknights.length + file.endfield.length
+  if (count) downloadFile(`ArkRecord_AKIGF_${dateStamp()}.json`, JSON.stringify(file, null, 2), 'application/json')
+  const notes = [
+    ...(needSync.length ? [`${needSync.join('、')} 还没有读到游戏内 UID，请先同步一次再导出`] : []),
+    ...(skipped ? [`${skipped} 条记录缺少这个格式必填的信息，没有写进去`] : []),
+  ]
+  if (!count || notes.length) {
+    toast.add({
+      title: count ? `已导出 ${count} 个账号` : '没有可以导出的账号',
+      description: notes.join('；') || '演示账号不会导出。',
+      color: 'warning',
+      duration: 15_000,
+    })
+  }
 }
 function exportCsv() {
   const file = `ArkRecord_${app.activeAccount?.uid ?? ''}_${dateStamp()}.csv`
@@ -172,8 +206,10 @@ async function removeAccount() {
   await deleteAccountData(confirmDelete.value.id)
   confirmDelete.value = null
 }
-async function forgetToken(a: Account) {
-  await db.accounts.update(a.id, { accountToken: undefined })
+async function clearToken(a: Account) {
+  // 桌面版的 token 在系统钥匙串里，只改账号记录删不掉。先删它，下面更新账号记录时界面跟着刷新
+  forgetToken(a.id)
+  await db.accounts.update(a.id, { accountToken: undefined, metaAt: a.metaAt })
   toast.add({ title: '已清除保存的 token', color: 'neutral' })
 }
 
@@ -214,7 +250,7 @@ async function demo() {
                 <UTooltip text="重新读取全部 90 天记录（用于补漏）">
                   <UButton label="完整同步" size="sm" color="neutral" variant="ghost" :disabled="sync.running" @click="sync.sync(a, { full: true })" />
                 </UTooltip>
-                <UButton v-if="a.accountToken" label="清除 token" size="sm" color="neutral" variant="ghost" @click="forgetToken(a)" />
+                <UButton v-if="a.accountToken" label="清除 token" size="sm" color="neutral" variant="ghost" @click="clearToken(a)" />
               </template>
               <UButton icon="i-lucide-trash-2" size="sm" color="error" variant="ghost" aria-label="删除账号" @click="confirmDelete = a" />
             </div>
@@ -238,7 +274,7 @@ async function demo() {
           <UFileUpload
             accept=".json,application/json"
             label="拖入或选择 JSON 文件"
-            description="新版导出文件，或旧版 ArkRecord 导出的 ArkRecord_data_*.json"
+            description="新版导出文件、AKIGF 档案，或旧版 ArkRecord 导出的 ArkRecord_data_*.json"
             icon="i-lucide-file-json"
             class="min-h-40"
             :model-value="null"
@@ -270,6 +306,11 @@ async function demo() {
             </div>
             <ul class="list-disc space-y-1 pl-5 text-xs leading-relaxed text-muted">
               <li><b class="text-highlighted">新版导出</b>：ArkRecord_*.json，包含两个游戏的全部账号。</li>
+              <li>
+                <b class="text-highlighted">AKIGF 档案</b>：其他支持
+                <a :href="AKIGF_URL" target="_blank" rel="noopener" class="text-primary underline underline-offset-2">AKIGF</a>
+                的工具导出的文件。终末地只支持国服。
+              </li>
               <li><b class="text-highlighted">旧版导出</b>：旧版“数据管理”导出的 ArkRecord_data_*.json，按 UID 自动导入到对应账号（没有的会自动创建），包括源石和充值记录。</li>
               <li><b class="text-highlighted">更早的旧版导出</b>：只区分官服 / B 服、没有 UID，导入时需要选择导入到哪个明日方舟账号。</li>
               <li>导入之前会自动保存一份快照；导入只会新增记录，不会覆盖或重复已有记录。</li>
@@ -295,8 +336,20 @@ async function demo() {
             :disabled="!records.events.length"
             @click="exportCsv"
           />
+          <UButton
+            label="导出全部（AKIGF）"
+            icon="i-lucide-share-2"
+            color="neutral"
+            variant="outline"
+            :disabled="!app.accounts.length"
+            @click="exportAkigf"
+          />
         </div>
-        <p class="mt-2 text-xs text-muted">JSON 保留接口原始字段，可以完整导入回来；导出文件不包含 token。</p>
+        <p class="mt-2 text-xs leading-relaxed text-muted">
+          备份请用 JSON：它保留接口原始字段，可以完整导入回来。导出文件都不包含 token。<br />
+          本站支持
+          <a :href="AKIGF_URL" target="_blank" rel="noopener" class="text-primary underline underline-offset-2">AKIGF v1.0（草案）</a>，这是社区制定的寻访记录交换格式，用来把记录带到其他工具；它不包含昵称、源石与充值、截图识别的干员。
+        </p>
       </section>
 
       <section>

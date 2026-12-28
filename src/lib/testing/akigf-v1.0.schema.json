@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "SPDX-License-Identifier: MIT。AKIGF v1.0（草案）的结构定义。本文件规定字段名、类型和必填条件。字段含义见标准正文。",
+  "title": "Akigf",
+  "description": "AKIGF 档案。每款游戏对应一个顶层键。可按游戏、账号或记录选择导出范围。",
+  "type": "object",
+  "required": ["info"],
+  "properties": {
+    "info": { "$ref": "#/$defs/Info", "description": "导出信息" },
+    "signature": { "$ref": "#/$defs/Signature", "description": "档案签名，仅签名版包含此字段" },
+    "arknights": { "description": "明日方舟账号列表。省略该字段与填写空数组等价", "type": "array", "items": { "$ref": "#/$defs/ArknightsAccount" }, "default": [] },
+    "endfield": { "description": "终末地账号列表。省略该字段与填写空数组等价", "type": "array", "items": { "$ref": "#/$defs/EndfieldAccount" }, "default": [] }
+  },
+  "$defs": {
+    "Info": {
+      "description": "导出信息。",
+      "type": "object",
+      "required": ["format", "version", "export_app", "export_app_version", "export_timestamp"],
+      "properties": {
+        "format": { "description": "格式名称，固定为 AKIGF", "const": "AKIGF" },
+        "version": {
+          "description": "格式版本号，采用 v{主版本}.{次版本} 格式，如 v1.0",
+          "$comment": "同一主版本下的各次版本须保持向后兼容，见第 2.2 节。",
+          "type": "string",
+          "pattern": "^v1\\.(0|[1-9][0-9]*)$"
+        },
+        "export_app": { "$ref": "#/$defs/Text", "description": "导出档案的应用名称" },
+        "export_app_version": { "$ref": "#/$defs/Text", "description": "导出档案的应用版本号" },
+        "export_timestamp": { "description": "导出时间，以毫秒为单位的 Unix 时间戳", "type": "integer", "minimum": 1000000000000, "maximum": 9999999999999 }
+      }
+    },
+    "Signature": {
+      "description": "可信在线服务对整份档案的签名。采用 AKIGF-RSA-PSS-v1 时仅允许下列四个必填字段。其他方案的附加字段由相应方案规定。",
+      "type": "object",
+      "required": ["profile", "provider", "kid", "value"],
+      "properties": {
+        "profile": { "$ref": "#/$defs/Text", "description": "签名方案及版本，本版采用 AKIGF-RSA-PSS-v1" },
+        "provider": { "$ref": "#/$defs/Text", "description": "由 AKIGF 分配的提供方 ID" },
+        "kid": { "$ref": "#/$defs/Text", "description": "公钥指纹，用于查询公钥" },
+        "value": { "$ref": "#/$defs/Text", "description": "签名值" }
+      },
+      "if": { "required": ["profile"], "properties": { "profile": { "const": "AKIGF-RSA-PSS-v1" } } },
+      "then": {
+        "maxProperties": 4,
+        "$comment": "kid 为 32 字节，value 为 256、384 或 512 字节。使用不带填充的 Base64url 编码时，末字符未使用的位均为 0。",
+        "properties": {
+          "provider": { "type": "string", "pattern": "^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$" },
+          "kid": { "type": "string", "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$" },
+          "value": { "type": "string", "pattern": "^([A-Za-z0-9_-]{341}[AQgw]|[A-Za-z0-9_-]{512}|[A-Za-z0-9_-]{682}[AEIMQUYcgkosw048])$" }
+        }
+      }
+    },
+
+    "ArknightsAccount": {
+      "description": "明日方舟账号，以 uid 为主键。",
+      "type": "object",
+      "required": ["uid", "list"],
+      "properties": {
+        "uid": { "$ref": "#/$defs/Text", "description": "游戏内显示的 UID" },
+        "channelMasterId": { "description": "渠道编号（1 为官服，2 为 B 服）", "type": "integer" },
+        "list": { "description": "寻访记录，按时间从新到旧排列", "type": "array", "items": { "$ref": "#/$defs/ArknightsEvent" } },
+        "legacy_list": { "description": "旧数据，按时间从新到旧排列。省略该字段与填写空数组等价", "type": "array", "items": { "$ref": "#/$defs/ArknightsLegacyEvent" }, "default": [] }
+      }
+    },
+    "ArknightsEvent": {
+      "description": "明日方舟寻访记录，每条记录对应一次抽取。",
+      "type": "object",
+      "required": ["gachaTs", "pos", "poolId", "charId", "rarity"],
+      "properties": {
+        "gachaTs": { "$ref": "#/$defs/Millis", "description": "寻访时间，13 位 Unix 毫秒时间戳。同一次十连的时间戳相同" },
+        "pos": { "description": "本次寻访中的抽取位置，从 0 开始。单抽为 0，十连为 0–9", "type": "integer", "minimum": 0 },
+        "category": { "$ref": "#/$defs/Text", "description": "卡池分类，如 normal、classic" },
+        "poolId": { "$ref": "#/$defs/Text", "description": "卡池 ID" },
+        "poolName": { "$ref": "#/$defs/Text", "description": "卡池名称" },
+        "charId": { "$ref": "#/$defs/Text", "description": "干员 ID" },
+        "charName": { "$ref": "#/$defs/Text", "description": "干员名称" },
+        "rarity": { "description": "稀有度，从 0 开始。0 表示 1★，5 表示 6★", "type": "integer", "minimum": 0 },
+        "isNew": { "description": "是否首次获得", "type": "boolean" }
+      }
+    },
+    "ArknightsLegacyEvent": {
+      "description": "明日方舟旧数据，每条记录对应一次单抽或十连。",
+      "type": "object",
+      "required": ["ts", "pool", "chars"],
+      "properties": {
+        "ts": { "description": "寻访时间，以秒为单位的 Unix 时间戳", "type": "integer", "minimum": 1000000000, "maximum": 9999999999 },
+        "pool": { "$ref": "#/$defs/Text", "description": "卡池名称" },
+        "chars": { "description": "本次寻访获得的干员列表，按原有顺序排列，至少包含一名干员", "type": "array", "items": { "$ref": "#/$defs/ArknightsLegacyChar" }, "minItems": 1 }
+      }
+    },
+    "ArknightsLegacyChar": {
+      "description": "旧数据中一次寻访获得的一名干员。",
+      "type": "object",
+      "required": ["name", "rarity"],
+      "properties": {
+        "name": { "$ref": "#/$defs/Text", "description": "干员名称" },
+        "rarity": { "description": "稀有度，从 0 开始。0 表示 1★，5 表示 6★", "type": "integer", "minimum": 0 },
+        "isNew": { "description": "是否首次获得", "type": "boolean" }
+      }
+    },
+
+    "EndfieldAccount": {
+      "description": "终末地账号，以 serverId 和 roleId 的组合作为主键。",
+      "type": "object",
+      "required": ["serverId", "roleId", "list"],
+      "properties": {
+        "serverId": { "$ref": "#/$defs/Text", "description": "服务器 ID（1 为国服，2 和 3 为国际服）" },
+        "roleId": { "$ref": "#/$defs/Text", "description": "游戏内显示的 UID" },
+        "uid": { "$ref": "#/$defs/Text", "description": "账号绑定信息中的 uid，可关联多个角色" },
+        "channelMasterId": { "description": "渠道编号（1 为官服，2 为 B 服，6 为国际服）", "type": "integer" },
+        "lang": { "$ref": "#/$defs/Text", "description": "记录中各项名称所用的语言，如 zh-cn。省略表示未知" },
+        "list": {
+          "description": "寻访与申领记录。同类记录按时间从新到旧排列。已知的序列号按数值严格递减",
+          "$comment": "不同类型的记录可以交错排列。再次导出时应当保留同类记录的相对顺序，见第 4.5 节。",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "$ref": "#/$defs/EndfieldCharEvent" },
+              { "$ref": "#/$defs/EndfieldWeaponEvent" },
+              { "$ref": "#/$defs/EndfieldOtherEvent" }
+            ]
+          }
+        }
+      }
+    },
+    "EndfieldEvent": {
+      "description": "终末地各类记录的公共字段。",
+      "type": "object",
+      "required": ["record_type", "seqId", "kind", "gachaTs", "poolId"],
+      "properties": {
+        "record_type": { "$ref": "#/$defs/Text", "description": "记录类型，如 char、weapon。类型未知时填 unknown" },
+        "seqId": { "$ref": "#/$defs/SeqId", "description": "官方序列号。序列号无法确定或 record_type 为 unknown 时，填 unknown，并省略 seq_id_source" },
+        "seq_id_source": {
+          "$ref": "#/$defs/Text",
+          "description": "序列号来源。直接使用官方序列号时省略，由批次末号还原时填 batch_end。批次末号按实际抽取顺序确定",
+          "$comment": "批次末号为原批次最后一次抽取的官方序列号。赠礼不计入抽取次序。记录的排列顺序和导出范围均不影响批次末号，见第 4.5 节。"
+        },
+        "kind": { "$ref": "#/$defs/Text", "description": "条目类型，如 draw（抽取）、gift_intel_book（赠礼）。未注明时填 unknown" },
+        "nameText": { "$ref": "#/$defs/Text", "description": "条目的显示名称，部分赠礼仅在此字段中注明具体内容" },
+        "rarity": { "description": "星级，须为正整数，如 6 表示 6★。干员寻访和武库申领的抽取记录（kind 为 draw）必填", "type": "integer", "minimum": 1 },
+        "isNew": { "description": "是否首次获得", "type": "boolean" },
+        "gachaTs": { "$ref": "#/$defs/Millis", "description": "寻访或申领时间，13 位 Unix 毫秒时间戳。时间仅精确到秒时，末三位填 000。同一次十连的时间戳相同" },
+        "poolId": { "$ref": "#/$defs/Text", "description": "卡池 ID" },
+        "poolName": { "$ref": "#/$defs/Text", "description": "卡池名称" },
+        "poolVersion": { "description": "卡池复刻期次。原值为 null 时须保留", "type": ["integer", "null"] }
+      },
+      "dependentSchemas": {
+        "seq_id_source": { "properties": { "seqId": { "not": { "const": "unknown" } } } }
+      }
+    },
+    "EndfieldCharEvent": {
+      "description": "终末地的干员寻访记录。",
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/EndfieldEvent" }],
+      "properties": {
+        "record_type": { "description": "固定为 char", "const": "char" },
+        "pool_type": { "$ref": "#/$defs/Text", "description": "干员卡池类型，如 E_CharacterGachaPoolType_Special" },
+        "charId": { "$ref": "#/$defs/Text", "description": "干员 ID。抽取记录至少包含 charId 和 charName 中的一项" },
+        "charName": { "$ref": "#/$defs/Text", "description": "干员名称" },
+        "isFree": { "description": "是否为免费寻访。省略表示未知，与 false 含义不同", "type": "boolean" }
+      },
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "draw" } } },
+      "then": { "required": ["rarity"], "anyOf": [{ "required": ["charId"] }, { "required": ["charName"] }] }
+    },
+    "EndfieldWeaponEvent": {
+      "description": "终末地的武库申领记录。",
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/EndfieldEvent" }],
+      "properties": {
+        "record_type": { "description": "固定为 weapon", "const": "weapon" },
+        "poolType": { "$ref": "#/$defs/Text", "description": "武器卡池类型，如 normal、rerun" },
+        "weaponId": { "$ref": "#/$defs/Text", "description": "武器 ID。抽取记录至少包含 weaponId 和 weaponName 中的一项" },
+        "weaponName": { "$ref": "#/$defs/Text", "description": "武器名称" },
+        "weaponType": { "$ref": "#/$defs/Text", "description": "武器类型，如 E_WeaponType_Claymores" },
+        "giftRewardLabel": { "$ref": "#/$defs/Text", "description": "赠礼名称" }
+      },
+      "if": { "required": ["kind"], "properties": { "kind": { "const": "draw" } } },
+      "then": { "required": ["rarity"], "anyOf": [{ "required": ["weaponId"] }, { "required": ["weaponName"] }] }
+    },
+    "EndfieldOtherEvent": {
+      "description": "终末地其他类型的记录及类型未知的记录。kind 为 draw 时，星级、物品 ID 和名称仍为选填字段。",
+      "type": "object",
+      "allOf": [{ "$ref": "#/$defs/EndfieldEvent" }],
+      "properties": {
+        "record_type": { "$ref": "#/$defs/Text", "description": "游戏新增的记录类型代号。类型未知时填 unknown", "not": { "enum": ["char", "weapon"] } }
+      },
+      "if": { "required": ["record_type"], "properties": { "record_type": { "const": "unknown" } } },
+      "then": { "properties": { "seqId": { "const": "unknown" } } }
+    },
+
+    "Text": { "description": "非空字符串。", "type": "string", "minLength": 1 },
+    "Millis": { "description": "Unix 毫秒时间戳，使用 13 位数字组成的字符串。", "type": "string", "pattern": "^[1-9][0-9]{12}$" },
+    "SeqId": { "description": "官方序列号，使用不带前导零的十进制数字字符串。无法确定时填 unknown。", "type": "string", "pattern": "^(0|[1-9][0-9]*|unknown)$" }
+  }
+}

@@ -24,7 +24,7 @@ desktop/
 - **侧边栏是两层切换**：最上面是厂商（总览 / 鹰角 / 米哈游，`VendorSwitcher`），下面是这个厂商的游戏（`GameSwitcher`），再往下是这个游戏的账号和导航。米哈游这一层（`EXTRA_VENDORS`：游戏列表和侧边栏组件 `MhySidebar`）和它的页面（`EXTRA_ROUTES`）都由 `src/platform/desktop.ts` 提供；当前在哪个厂商、哪个游戏由页面路径决定（`src/platform/active.ts`）。切到米哈游进上次看的米哈游游戏（没有就进第一个），切回鹰角回到总览、还是上次的鹰角游戏（`app.game`）。网页版没有其他厂商，不显示厂商切换。米哈游页面用默认主题，不沿用上次鹰角游戏的。
 - **总览**（厂商切换最前面，路由 `/home`）：四款游戏的合计、每款游戏一张卡片（总抽数、最高星和出货率、角色池平均出货抽数、每个账号的垫抽、米哈游的大小保底、运气）、四款游戏混在一起的最近出货、最近 12 个月每月抽数。页面在 `src/components/desktop/DashboardPage.vue`、`DashboardGameCard.vue`，统计在 `src/lib/desktop/summary.ts`（不含演示账号）。米哈游的运气按官方数字推算，标“推算，非官方”。
 - 构建时常量 `__DESKTOP__`：桌面构建为 true。运行时判断是不是在桌面版里用 `isDesktop()`。
-- 桌面版没有 Worker：鹰角的请求经 `src/lib/transport.ts` 的 `postHg` 交给后端的 `hg.request`，由本机直连鹰角；其他调用 `/api/*` 的功能（统计、反馈、云同步）要等 M5。
+- 桌面版没有 Worker：鹰角的请求经 `src/lib/transport.ts` 的 `postHg` 交给后端的 `hg.request`，由本机直连鹰角；云同步（`cloud.ts`）、新卡池的 UP 名单和站内反馈（`site.ts`）由主进程转发到网站，其余 `/api/*` 不转发。
 - 开发时主进程每次启动会清掉 HTTP 缓存：Vite 给依赖的地址带版本号并让浏览器长期缓存，上次运行留下的缓存会让依赖版本对不上（504，页面空白）。
 - `npm run desktop:dev -- --fake-hg`：应用内登录用本机的假登录页（`desktop/electron/fake-hg.mjs`），不连接鹰角。假登录页的地址只在没打包时读取，`fake-hg.mjs` 不编译进 `dist`。
 
@@ -225,6 +225,14 @@ interface ArkrecordBridge {
 - token 和密文都不写日志。
 - 实现：`desktop/electron/keychain.ts`（safeStorage、四个方法）和 `token-store.ts`（文件格式、校验、读写按顺序排队，不依赖 Electron，有单元测试）。`backend` 在 Windows 上是 `dpapi`，macOS 是 `keychain`，Linux 是 safeStorage 选中的后端。一条都不剩时删掉 `hg-tokens.json`。钥匙串不可用时 `load` 返回空、`delete` 照常删文件里的条目。
 - 冒烟测试用假账号 `arknights:arkrecord-smoke-test` 和随机的假 token 走一遍 save → load → delete，并检查文件里只有密文、结束后没有残留。
+
+## 卡池名单和反馈（主进程转发）
+
+`desktop/electron/site.ts`：页面照旧 `fetch`，主进程只转发三个地址，规则和云同步一样（安装版到正式站，不带 Cookie、不跟随跳转、不记日志）：
+
+- `GET /api/gamedata/prts-gacha`：网站缓存的 PRTS 卡池表，应用发布之后才开放的卡池也能判断 UP；和账号无关。
+- `POST /api/feedback`：用户在反馈页主动提交的内容。
+- `GET /api/feedback/<编号>`：查看自己那条的回复，凭证在请求头里。
 
 ## 云同步（主进程转发，`app.cloudSecrets.*`）
 

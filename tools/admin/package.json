@@ -1,0 +1,14 @@
+{
+  "name": "arkrecord-admin",
+  "private": true,
+  "description": "作者专用：查看统计、回复反馈。只在本机运行，用安全密钥登录",
+  "type": "module",
+  "main": "main.mjs",
+  "devDependencies": {
+    "electron": "44.9.0"
+  },
+  "scripts": {
+    "start": "electron .",
+    "smoke": "electron smoke.mjs"
+  }
+}

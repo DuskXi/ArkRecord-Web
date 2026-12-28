@@ -17,7 +17,7 @@ export const useSyncStore = defineStore('sync', () => {
     const app = useAppStore()
     const token = options.token ?? account.accountToken
     if (!token) {
-      app.loginOpen = true
+      app.relogin(account)
       return false
     }
     if (running.value) return false
@@ -46,8 +46,8 @@ export const useSyncStore = defineStore('sync', () => {
       return true
     } catch (error) {
       if (error instanceof HgError && error.kind === 'auth') {
-        toast.add({ title: '登录状态已失效', description: '请重新粘贴账号 token', color: 'warning', icon: 'i-lucide-key-round' })
-        app.loginOpen = true
+        toast.add({ title: '登录已过期', description: `重新登录后会继续同步 ${account.nickName}`, color: 'warning', icon: 'i-lucide-key-round' })
+        app.relogin(account)
       } else {
         toast.add({
           title: '同步失败',

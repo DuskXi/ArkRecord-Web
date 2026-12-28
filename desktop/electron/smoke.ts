@@ -261,6 +261,8 @@ interface CloudProbe {
   info?: { protocol?: number; seen?: { count?: number; sameOrigin?: boolean; cookie?: boolean } }
   evil?: number
   status?: { status: number; code: string | null; body: { seen?: { count?: number }; bytes?: number } }
+  pools?: { gachaPoolClient?: unknown[]; seen?: { sameOrigin?: boolean; cookie?: boolean } }
+  admin?: number
   error?: string
 }
 
@@ -276,7 +278,9 @@ async function probeCloud(win: BrowserWindow): Promise<Record<string, boolean>> 
       const info = await fetch('/api/cloud/v1/info').then((r) => r.json())
       const evil = await fetch('/api/cloud/v1/evil', init).then((r) => r.status)
       const status = await fetch('/api/cloud/v1/status', init).then(async (r) => ({ status: r.status, code: r.headers.get('x-arkrecord-cloud'), body: await r.json() }))
-      return { info, evil, status }
+      const pools = await fetch('/api/gamedata/prts-gacha').then((r) => r.json())
+      const admin = await fetch('/api/gamedata/other').then((r) => r.status)
+      return { info, evil, status, pools, admin }
     } catch (error) {
       return { error: String(error && error.message || error) }
     }
@@ -285,6 +289,7 @@ async function probeCloud(win: BrowserWindow): Promise<Record<string, boolean>> 
   return {
     '云同步转发到网站：info 能取回': result.info?.protocol === 1,
     '转发出去的请求能通过 Worker 的同源检查，不带 Cookie': result.info?.seen?.sameOrigin === true && result.info.seen.cookie === false,
+    '卡池名单转发到网站，能通过同源检查；名单以外的地址不转发': Array.isArray(result.pools?.gachaPoolClient) && result.pools.seen?.sameOrigin === true && result.pools.seen.cookie === false && result.admin === 404,
     // 页面启动时自己也会查一次 info，所以只看这两次之间的请求数
     '白名单以外的云同步操作返回 404，没有转发': result.evil === 404 && (result.status?.body.seen?.count ?? 0) - (result.info?.seen?.count ?? 0) === 1,
     '云同步的错误码原样交回页面，请求体完整': result.status?.status === 403 && result.status.code === 'hg_required' && result.status.body.bytes === 4,

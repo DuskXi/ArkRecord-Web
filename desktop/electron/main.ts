@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { BrowserWindow, type BrowserWindowConstructorOptions, type IpcMainInvokeEvent, app, dialog, ipcMain, nativeTheme, net, protocol, session } from 'electron'
 import { Backend } from './backend.js'
 import { CLOUD_PREFIX, forwardCloud } from './cloud.js'
+import { forwardSite, isSitePath } from './site.js'
 import { openExternal } from './external.js'
 import { checkHgLogin, hgLogin, isLoginSession } from './hg-login.js'
 import { OFFICIAL_LOGIN, fakeLoginTarget } from './hg-login-rules.js'
@@ -97,13 +98,14 @@ const isFile = (file: string) => stat(file).then((s) => s.isFile(), () => false)
 
 /**
  * app://arkrecord/ 下的文件来自 vite build --mode desktop 的产物；/api/img/ 下的图片交给后端（和页面同源，分享图导出时 canvas 不会出错）；
- * /api/cloud/v1/ 转发到网站的云同步接口（cloud.ts）
+ * /api/cloud/v1/ 转发到网站的云同步接口（cloud.ts）；新卡池的 UP 名单、站内反馈也转发到网站（site.ts）
  */
 async function serveAppFile(request: Request): Promise<Response> {
   const url = new URL(request.url)
   if (url.host !== APP_HOST) return new Response(null, { status: 404 })
   if (url.pathname.startsWith(IMAGE_PREFIX)) return serveImage(request, fetchImage)
   if (url.pathname.startsWith(CLOUD_PREFIX)) return forwardCloud(request, CLOUD_SITE, fetchCloud)
+  if (isSitePath(url.pathname)) return forwardSite(request, CLOUD_SITE, fetchCloud)
   let path: string
   try {
     path = decodeURIComponent(url.pathname)
@@ -132,7 +134,7 @@ async function serveAppFile(request: Request): Promise<Response> {
 const STATS_URL = smoke || app.isPackaged ? undefined : 'https://ark-next.kaltsit.dev'
 
 /**
- * 云同步转发到哪个网站（cloud.ts）。维护者 2026-10-20：“打包版本要拉的是正式站点的数据，不拉测试站”：
+ * 云同步（cloud.ts）、卡池名单和反馈（site.ts）转发到哪个网站。维护者 2026-10-20：“打包版本要拉的是正式站点的数据，不拉测试站”：
  * 安装版是正式站；开发版是测试站（和开发版的统计一样）；冒烟测试用本机的假云同步（dev.mjs），安装版的冒烟测试不转发，都不连网站
  */
 const CLOUD_SITE = smoke
@@ -179,7 +181,7 @@ const IMAGE_TIMEOUT_MS = 120_000
 const fetchImage = (source: string, target: string) => backend.request('img.fetch', { source, target }, IMAGE_TIMEOUT_MS)
 
 /**
- * 开发模式：页面在 Vite 开发服务器上，只把开发服务器的 /api/img/ 交给后端、/api/cloud/v1/ 转发到网站，其余请求原样交给 Vite。
+ * 开发模式：页面在 Vite 开发服务器上，只把开发服务器的 /api/img/ 交给后端、/api/cloud/v1/ 和 site.ts 里的几个接口转发到网站，其余请求原样交给 Vite。
  * 只拦截应用自己的默认会话（登录窗口用的是单独的会话，不受影响）
  */
 function interceptDevImages(server: URL): void {
@@ -187,6 +189,7 @@ function interceptDevImages(server: URL): void {
     const url = URL.parse(request.url)
     if (url?.origin === server.origin && url.pathname.startsWith(IMAGE_PREFIX)) return serveImage(request, fetchImage)
     if (url?.origin === server.origin && url.pathname.startsWith(CLOUD_PREFIX)) return forwardCloud(request, CLOUD_SITE, fetchCloud)
+    if (url?.origin === server.origin && isSitePath(url.pathname)) return forwardSite(request, CLOUD_SITE, fetchCloud)
     return net.fetch(request, { bypassCustomProtocolHandlers: true })
   })
 }

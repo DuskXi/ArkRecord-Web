@@ -17,7 +17,8 @@
     "node_modules",
     "worker/worker-configuration.d.ts",
     "auto-imports.d.ts",
-    "components.d.ts"
+    "components.d.ts",
+    "src/lib/testing/akigf-validator.ts"
   ],
   "rules": {
     "no-console": [
@@ -54,7 +55,8 @@
     {
       "files": [
         "scripts/**",
-        "desktop/electron/**"
+        "desktop/electron/**",
+        "tools/**"
       ],
       "rules": {
         "no-console": "off"

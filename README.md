@@ -2,7 +2,7 @@
 
 明日方舟 / 明日方舟：终末地 寻访记录的本地存档与分析工具。
 
-**网站：<https://ark.kaltsit.dev>** · 当前版本 1.1.10 · 旧版：<https://ark.kaltsit.dev/legacy/>
+**网站：<https://ark.kaltsit.dev>** · 当前版本 1.1.11 · 旧版：<https://ark.kaltsit.dev/legacy/>
 
 鹰角官方只能查询最近 90 天的寻访记录（源石、充值记录只有 30 天）。ArkRecord 把每次同步到的记录追加保存在你自己的浏览器里，越攒越全，所有统计分析也都在浏览器本地完成。
 
@@ -65,7 +65,7 @@
 | 时间线 | 以 6★ 分段的时间线，一键生成分享图片 |
 | 图鉴 | 全部干员（终末地还有武器），按寻访记录标出抽到过的、次数与获得时间，各星级收集进度 |
 | 源石与充值 | 明日方舟的源石收支、源石数量变化、每月充值与明细，可导出 CSV |
-| 数据 | 加密云同步、导入、导出（JSON / CSV）、快照、删除账号数据、存储持久化 |
+| 数据 | 加密云同步、导入、导出（JSON / CSV / [AKIGF](https://akigf.org/)）、快照、删除账号数据、存储持久化 |
 | 反馈 | 优先引导到 GitHub Issues；不方便用 GitHub 的可以在站内留言 |
 | 关于 | 转发清单与原因、数据来源、匿名使用统计 |
 
@@ -167,13 +167,15 @@ src/
   lib/hg/         鹰角接口客户端
   lib/sync/       增量同步
   lib/stats/      保底模型与统计（出货分布、UP 概率、图鉴等）
-  lib/archive.ts  导入、导出、快照
+  lib/archive.ts  导入、导出、快照（本站自己的格式）
+  lib/akigf.ts    导入、导出社区交换格式 AKIGF，见 docs/akigf.md
   lib/legacy.ts   旧版数据迁移
   lib/ledger.ts   源石与充值记录
   lib/usage.ts    匿名使用统计（前端）
   lib/cloud/      云同步：编码、加密、密码规则、流程
   lib/merge.ts    同一条记录多个版本时保留哪一个（与顺序无关）
 shared/           浏览器与 Worker 共用的云同步协议
+tools/admin/      作者专用的管理工具（Electron，安全密钥登录）：看统计、回复反馈
 worker/           Cloudflare Worker：转发、同源检查、限速、图片缓存、使用统计、站内反馈、云同步存储
                   （读取鹰角 token 的云同步代码只在 worker/hg-verify.ts，见 SECURITY.md）
 scripts/          构建时的游戏数据同步、旧版网页构建

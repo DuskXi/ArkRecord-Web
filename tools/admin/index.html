@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>ArkRecord 管理</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>ArkRecord 管理</h1>
+      <select id="site" aria-label="网站">
+        <option value="production">正式站</option>
+        <option value="preview">测试站</option>
+      </select>
+      <span id="timer"></span>
+      <button id="logout" hidden>退出登录</button>
+    </header>
+
+    <main id="locked">
+      <section class="card">
+        <h2>用安全密钥登录</h2>
+        <p>插上 YubiKey，点登录，输入 PIN 后碰一下密钥。30 分钟后自动退出。</p>
+        <button id="login" class="primary">登录</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </section>
+      <details class="card">
+        <summary>登记新的密钥</summary>
+        <p>每把密钥登记一次，正式站和测试站通用。登记内容是公钥，不是秘密；建议再登记一把备用。</p>
+        <button id="enroll">登记这把密钥</button>
+        <div id="enrolled" hidden>
+          <p>
+            已经复制到剪贴板。在 Cloudflare 后台打开 Worker（正式站 <code>arkrecord</code>，测试站 <code>arkrecord-next</code>）→ 设置 → 变量和机密 → 添加，类型选“机密”，名称填
+            <code>ADMIN_PASSKEYS</code>，值填下面的内容。已经登记过别的密钥时，不要改原来那条，再加一条，名称用 <code>ADMIN_PASSKEYS_2</code>。
+          </p>
+          <textarea id="passkey" readonly rows="5"></textarea>
+        </div>
+      </details>
+    </main>
+
+    <main id="unlocked" hidden>
+      <nav>
+        <button data-tab="stats">统计</button>
+        <button data-tab="feedback">反馈</button>
+        <button data-tab="cloudflare">流量</button>
+        <button id="refresh">刷新</button>
+      </nav>
+      <p id="message" role="status"></p>
+      <div id="content"></div>
+    </main>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

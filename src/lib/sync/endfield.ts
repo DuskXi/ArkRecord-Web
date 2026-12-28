@@ -3,7 +3,7 @@
  */
 import { HgError } from '../hg/client'
 import { db } from '../db'
-import { getU8Token, grantOAuthToken } from '../hg/auth'
+import { getU8Token, grantOAuthToken, listBindings } from '../hg/auth'
 import {
   type EfRawRecord,
   fetchCharPage,
@@ -14,7 +14,8 @@ import {
 } from '../hg/endfield'
 import { dedupeBy, pickEfPool, pickEfPull, planWrites } from '../merge'
 import { type EfMeta, loadEfMeta } from '../meta'
-import type { Account, EfPoolInfo, EfPull } from '../types'
+import { apiOriginalKeys, efOriginal, mergeOriginals } from '../originals'
+import type { Account, EfPoolInfo, EfPull, OriginalRecord } from '../types'
 import type { SyncProgress, SyncResult } from './arknights'
 
 /** 卡池信息缓存一天；进行中的卡池可能更新 UP 信息 */
@@ -77,10 +78,14 @@ export async function syncEndfield(
   const meta = await loadEfMeta()
   const oauth = await grantOAuthToken(accountToken)
   const token = await getU8Token(oauth, account.uid)
+  await fillRole(account, oauth)
 
   const existing = new Set(
     (await db.efPulls.where('accountId').equals(account.id).primaryKeys()).map(([, key]) => key),
   )
+  // 已经存有接口原始字段的记录。遇到它们才停止翻页：以前的版本、云同步来的记录没有原始字段，趁接口还查得到（90 天）补上
+  const complete = await apiOriginalKeys(account.id)
+  const originals: OriginalRecord[] = []
 
   async function paginate(
     label: string,
@@ -97,9 +102,11 @@ export async function syncEndfield(
       const fresh = records.filter((r) => !existing.has(r.key))
       for (const r of fresh) existing.add(r.key)
       freshCount += fresh.length
+      const incomplete = result.list.filter((_, i) => !complete.has(records[i]!.key))
+      originals.push(...incomplete.map((raw) => efOriginal(account.id, type, poolType, raw)))
       // 完整同步时已有的记录也交给合并规则
       collected.push(...(options.full ? records : fresh))
-      if (!options.full && fresh.length < records.length) break
+      if (!options.full && incomplete.length < records.length) break
       const last = result.list.at(-1)
       if (!result.hasMore || !last) break
       seqId = String(last.seqId)
@@ -116,11 +123,28 @@ export async function syncEndfield(
 
   report('正在保存')
   const added = await mergeEfPulls(account.id, collected)
+  await mergeOriginals(account.id, originals)
   await db.accounts.update(account.id, { lastSyncAt: Date.now() })
 
   report('正在更新卡池信息')
   await refreshPoolInfo([...new Set(collected.map((p) => p.poolId))])
   return { added, fetched }
+}
+
+/** 旧账号没有存游戏内 UID（AKIGF 导出要用），同步时补一次；查不到不影响同步 */
+async function fillRole(account: Account, oauth: string): Promise<void> {
+  if (account.roleId) return
+  try {
+    const binding = (await listBindings(oauth, 'endfield')).find((b) => b.uid === account.uid)
+    if (!binding?.roleId) return
+    await db.accounts.update(account.id, {
+      roleId: binding.roleId,
+      serverId: binding.serverId,
+      ...(binding.channelMasterId === undefined ? {} : { channelMasterId: binding.channelMasterId }),
+    })
+  } catch {
+    // 下次同步再试
+  }
 }
 
 /** 写入终末地寻访记录，返回新增的条数；已有同键记录时按 merge.ts 的规则保留更好的版本 */

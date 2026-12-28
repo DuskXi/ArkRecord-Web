@@ -1,6 +1,6 @@
 {
   "name": "arkrecord",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "description": "明日方舟 / 终末地 寻访记录本地存档与分析",
   "private": true,
   "type": "module",
@@ -14,6 +14,7 @@
     "dev": "vite",
     "build": "node scripts/sync-gamedata.mjs && vue-tsc -b && vite build",
     "preview": "vite preview",
+    "check:akigf": "node scripts/check-akigf.mjs",
     "gamedata": "node scripts/sync-gamedata.mjs",
     "typecheck": "vue-tsc -b",
     "lint": "oxlint",
@@ -53,6 +54,7 @@
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/test-utils": "^2.5.1",
+    "ajv": "^8.20.0",
     "electron": "44.9.0",
     "electron-builder": "26.15.3",
     "fake-indexeddb": "^6.0.0",

@@ -22,6 +22,11 @@ export interface Account {
   /** 渠道名，如“官服”“bilibili服” */
   channelName?: string
   isOfficial?: boolean
+  /** 渠道编号：1 官服，2 B 服（来自账号绑定接口；只在本地） */
+  channelMasterId?: number
+  /** 终末地：游戏里显示的 UID（uid 是绑定信息里的编号，两者不同）和所在服务器；只在本地，旧账号下次同步时补上 */
+  roleId?: string
+  serverId?: string
   createdAt: number
   lastSyncAt?: number
   /** 昵称、渠道最后一次从鹰角确认的时间（毫秒）；云同步按它合并账号信息，新的优先 */
@@ -77,6 +82,21 @@ export interface EfPull {
   gachaTs: number
   seqId: string
   source: 'api' | 'import'
+}
+
+/**
+ * 记录的原始内容：AkPull / EfPull 放不下的字段（nameText、poolVersion、weaponType 等，以及以后新增的），见 originals.ts。
+ * 单独一张表，不改寻访记录本身：云同步的编码、旧版本的程序都不受影响。
+ */
+export interface OriginalRecord {
+  accountId: string
+  /** 与寻访记录的 key 相同；没法对应到寻访记录的（序列号或类型未知）以 held: 开头 */
+  key: string
+  source: 'api' | 'import'
+  /** AKIGF 的记录结构：接口原始字段，终末地另加 record_type、pool_type */
+  record: Record<string, unknown>
+  /** held 记录在原文件里的位置，再次导出时保持相对顺序 */
+  order?: number
 }
 
 /** 明日方舟旧版的源石 / 充值记录，原样保留以便以后接入新接口时合并 */

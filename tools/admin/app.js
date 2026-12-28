@@ -1,0 +1,367 @@
+/* 界面。反馈内容是用户写的，一律用 textContent 显示，不拼 HTML。 */
+const { admin } = window
+const RP_ID = 'kaltsit.dev'
+const $ = (id) => document.getElementById(id)
+const site = () => $('site').value
+let tab = 'stats'
+let expiresAt = null
+
+const toB64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
+const fromB64 = (text) => Uint8Array.from(atob(text.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0))
+
+function el(tag, props = {}, ...children) {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children.filter((c) => c !== null))
+  return node
+}
+const card = (title, ...children) => el('section', { className: 'card' }, el('h2', { textContent: title }), ...children)
+const note = (text) => el('p', { className: 'muted', textContent: text })
+const time = (ms) => new Date(ms).toLocaleString('zh-CN', { hour12: false })
+
+// ───────────── 登录 ─────────────
+
+const LOGIN_ERRORS = {
+  401: '网站不认这把密钥：可能还没有登记到这个网站，或者登录超时了，请再试一次。',
+  404: '这个网站还没有开启管理接口：需要先部署新版本，并在 Cloudflare 后台设置 ADMIN_PASSKEYS。',
+  429: '请求太频繁，请过一分钟再试。',
+}
+const describe = (error) => (error?.name === 'NotAllowedError' ? '没有完成：取消了、超时了，或者插的不是登记过的密钥。' : `出错了：${error?.message ?? error}`)
+
+async function login() {
+  const { keys } = await admin.state(site())
+  const begin = await admin.challenge(site())
+  if (begin.status !== 200) throw new Error(LOGIN_ERRORS[begin.status] ?? `HTTP ${begin.status}`)
+  const credential = await navigator.credentials.get({
+    publicKey: {
+      challenge: fromB64(begin.data.challenge),
+      rpId: RP_ID,
+      userVerification: 'required',
+      timeout: 110_000,
+      allowCredentials: keys.map((id) => ({ type: 'public-key', id: fromB64(id), transports: ['usb', 'nfc'] })),
+    },
+  })
+  const r = credential.response
+  const res = await admin.login(site(), {
+    id: credential.id,
+    clientDataJSON: toB64(r.clientDataJSON),
+    authenticatorData: toB64(r.authenticatorData),
+    signature: toB64(r.signature),
+  })
+  if (res.status !== 200) throw new Error(LOGIN_ERRORS[res.status] ?? `HTTP ${res.status}`)
+}
+
+async function enroll() {
+  const credential = await navigator.credentials.create({
+    publicKey: {
+      rp: { id: RP_ID, name: 'ArkRecord 管理' },
+      user: { id: new TextEncoder().encode('arkrecord-admin'), name: 'arkrecord-admin', displayName: 'ArkRecord 作者' },
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }],
+      // 只登记可以拔下来的安全密钥，不用这台电脑自带的 Windows Hello
+      authenticatorSelection: { authenticatorAttachment: 'cross-platform', residentKey: 'required', userVerification: 'required' },
+      attestation: 'none',
+    },
+  })
+  const entry = { id: credential.id, publicKey: toB64(credential.response.getPublicKey()), name: `安全密钥 ${new Date().toLocaleDateString('zh-CN')}` }
+  const text = JSON.stringify([entry])
+  await admin.enrolled(entry.id, text)
+  $('passkey').value = text
+  $('enrolled').hidden = false
+}
+
+async function guarded(button, action) {
+  button.disabled = true
+  $('login-error').textContent = ''
+  try {
+    await action()
+    return true
+  } catch (error) {
+    $('login-error').textContent = describe(error)
+    return false
+  } finally {
+    button.disabled = false
+  }
+}
+
+async function refreshState() {
+  expiresAt = (await admin.state(site())).expiresAt
+  $('locked').hidden = Boolean(expiresAt)
+  $('unlocked').hidden = $('logout').hidden = !expiresAt
+  tick()
+  reset()
+  if (expiresAt) start()
+}
+
+function tick() {
+  if (!expiresAt) return void ($('timer').textContent = '')
+  const left = expiresAt - Date.now()
+  if (left <= 0) {
+    expiresAt = null
+    void refreshState()
+  } else $('timer').textContent = `${Math.ceil(left / 60_000)} 分钟后自动退出`
+}
+setInterval(tick, 5000)
+
+// ───────────── 内容 ─────────────
+
+async function call(method, route, body) {
+  const res = await admin.call(site(), method, route, body)
+  if (res.status === 401) {
+    if (expiresAt) await refreshState()
+    throw new Error('登录已经失效，请重新登录。')
+  }
+  if (res.status >= 400) throw new Error(`请求失败（HTTP ${res.status}）`)
+  return res.data
+}
+
+/** 每天一根柱子：a 在下、b 叠在上面 */
+function chart(rows, label) {
+  const NS = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(NS, 'svg')
+  const [W, H, top] = [1000, 150, 16]
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`)
+  svg.setAttribute('class', 'chart')
+  svg.setAttribute('role', 'img')
+  svg.setAttribute('aria-label', label)
+  const add = (tag, attrs, text) => {
+    const node = document.createElementNS(NS, tag)
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v)
+    if (text !== undefined) node.textContent = text
+    svg.append(node)
+    return node
+  }
+  const max = Math.max(1, ...rows.map((r) => r.a + (r.b ?? 0)))
+  const step = W / Math.max(rows.length, 1)
+  const scale = (H - top - 18) / max
+  rows.forEach((r, i) => {
+    let y = H - 18
+    for (const key of ['a', 'b']) {
+      const h = (r[key] ?? 0) * scale
+      if (!h) continue
+      y -= h
+      const bar = add('rect', { x: i * step + step * 0.1, y, width: step * 0.8, height: h, class: key })
+      const title = document.createElementNS(NS, 'title')
+      title.textContent = `${r.day}　${r.tip}`
+      bar.append(title)
+    }
+  })
+  add('text', { x: 0, y: 11 }, `最高 ${max}`)
+  if (rows.length) {
+    add('text', { x: 0, y: H - 3 }, rows[0].day)
+    add('text', { x: W, y: H - 3, 'text-anchor': 'end' }, rows.at(-1).day)
+  }
+  return svg
+}
+
+function table(head, rows) {
+  return el(
+    'div',
+    { className: 'scroll' },
+    el('table', {}, el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { textContent: h })))), el('tbody', {}, ...rows.map((r) => el('tr', {}, ...r.map((c) => el('td', { textContent: String(c) })))))),
+  )
+}
+
+const tiles = (items) => el('div', { className: 'tiles' }, ...items.map(([label, value]) => el('div', { className: 'card' }, el('span', { className: 'muted', textContent: label }), el('b', { textContent: String(value) }))))
+
+/** 补上没有任何上报的日子 */
+function eachDay(days) {
+  if (!days.length) return []
+  const out = []
+  const end = Date.now() + 8 * 3_600_000
+  for (let t = Date.parse(`${days[0]}T00:00:00Z`); t <= end; t += 86_400_000) out.push(new Date(t).toISOString().slice(0, 10))
+  return out
+}
+
+const sum = (list, key) => list.reduce((n, r) => n + r[key], 0)
+
+function stats(scopes) {
+  const pick = (prefix) => Object.keys(scopes).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)).toSorted()
+  const all = scopes.all ?? {}
+  const rows = eachDay(pick('day:')).map((day) => {
+    const d = scopes[`day:${day}`] ?? {}
+    const [fresh, active] = [d.new ?? 0, d.active ?? 0]
+    return { day, a: fresh, b: Math.max(0, active - fresh), tip: `新增 ${fresh}，回访 ${Math.max(0, active - fresh)}`, active, ak: d['active:arknights'] ?? 0, ef: d['active:endfield'] ?? 0 }
+  })
+  const week = rows.slice(-7)
+  return [
+    tiles([
+      ['累计用户', all.users ?? 0],
+      ['明日方舟', all['users:arknights'] ?? 0],
+      ['终末地', all['users:endfield'] ?? 0],
+      ['近 7 天新增', sum(week, 'a')],
+      ['近 7 天日均活跃', (sum(week, 'active') / Math.max(week.length, 1)).toFixed(1)],
+    ]),
+    card('每天：深色是新增，浅色是回访', chart(rows, '每天的新增和回访用户')),
+    card('按月', table(['月份', '活跃', '新增'], pick('month:').toReversed().map((m) => [m, scopes[`month:${m}`].active ?? 0, sum(rows.filter((r) => r.day.startsWith(m)), 'a')]))),
+    card('按天', table(['日期', '活跃', '新增', '回访', '明日方舟', '终末地'], rows.toReversed().map((r) => [r.day, r.active, r.a, r.b, r.ak, r.ef]))),
+    note('按浏览器计数，只包括同意了统计的用户。服务器只存总数，所以看不到某个人什么时候来过、有没有流失。'),
+  ]
+}
+
+const CATEGORY = { bug: '问题 / 报错', data: '数据不对', suggestion: '建议', other: '其他' }
+const STATUS = { new: '未处理', read: '已查看', replied: '已回复', closed: '已关闭' }
+const GAME = { arknights: '明日方舟', endfield: '终末地' }
+
+function feedbackCard(f) {
+  const status = el('select', { ariaLabel: '状态' }, ...Object.entries(STATUS).map(([value, label]) => el('option', { value, textContent: label, selected: value === f.status })))
+  const reply = el('textarea', { rows: 3, maxLength: 2000, value: f.reply ?? '', placeholder: '回复（提交的人在反馈页能看到）', ariaLabel: '回复' })
+  const result = el('span', { className: 'muted', role: 'status' })
+  const save = el('button', { textContent: '保存' })
+  const article = el('article', { className: 'card' })
+  // 写到一半的内容，自动刷新时不能覆盖
+  article.editing = () => reply.value.trim() !== (f.reply ?? '') || status.value !== f.status
+  reply.addEventListener('input', () => {
+    if (reply.value.trim() && status.value !== 'closed') status.value = 'replied'
+  })
+  save.addEventListener('click', async () => {
+    save.disabled = true
+    result.textContent = ''
+    try {
+      const changed = reply.value.trim() !== (f.reply ?? '')
+      await call('POST', 'feedback', { id: f.id, status: status.value, ...(changed ? { reply: reply.value } : {}) })
+      Object.assign(f, { status: status.value, reply: reply.value.trim() || null })
+      result.textContent = '已保存'
+    } catch (error) {
+      result.textContent = error.message
+    } finally {
+      save.disabled = false
+    }
+  })
+  const tags = [CATEGORY[f.category] ?? f.category, GAME[f.game], f.app_version && `v${f.app_version}`].filter(Boolean)
+  article.append(
+    el('div', { className: 'row' }, el('b', { textContent: f.id }), ...tags.map((t) => el('span', { className: 'tag', textContent: t })), el('span', { className: 'muted', textContent: time(f.created_at) })),
+    el('p', { className: 'body', textContent: f.message }),
+    ...(f.contact ? [el('p', { className: 'body', textContent: `联系方式：${f.contact}` })] : []),
+    reply,
+    el('div', { className: 'row' }, status, save, result),
+  )
+  return article
+}
+
+/** 编号 → { card, version }；内容没变、或者正在写回复的，保留原来的卡片 */
+const cards = new Map()
+
+function feedback(list) {
+  for (const f of list) {
+    const version = JSON.stringify(f)
+    const old = cards.get(f.id)
+    if (!old || (old.version !== version && !old.card.editing())) cards.set(f.id, { card: feedbackCard({ ...f }), version })
+  }
+  return list.length ? list.map((f) => cards.get(f.id).card) : [note('还没有反馈。')]
+}
+
+function cloudflare(r) {
+  const days = r.days ?? []
+  const rows = (key) => days.map((d) => ({ day: d.day, a: d[key], tip: `${d[key]} 次` }))
+  return [
+    ...(r.error ? [note(r.error)] : []),
+    tiles([['云同步存档', r.vaults ?? '…'], ['今天登录', days.at(-1)?.login ?? '…'], ['今天云同步请求', days.at(-1)?.cloud ?? '…']]),
+    ...(days.length
+      ? [
+          card('登录（鹰角登录转发）', chart(rows('login'), '每天的登录转发次数')),
+          card('云同步请求', chart(rows('cloud'), '每天的云同步请求次数')),
+          card('每天', table(['日期', '登录', '鹰角转发', '云同步', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, d.login, d.hg, d.cloud, d.ping, d.feedback]))),
+        ]
+      : []),
+    note('只看正式站，和右上角选哪个站无关。云同步存档按游戏账号算，一个人可能有两个。请求数由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
+  ]
+}
+
+// ───────────── 加载：登录后三页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
+
+const VIEWS = { stats, feedback, cloudflare }
+const REFRESH_MS = 20_000
+/** 每一页的数据、错误、是否正在读、上次更新时间 */
+let pages = {}
+/** 换网站、退出登录后加一：之前发出的请求回来时丢掉 */
+let round = 0
+
+function reset() {
+  round++
+  pages = { stats: {}, feedback: {}, cloudflare: {} }
+  cards.clear()
+  $('content').replaceChildren()
+  $('message').textContent = ''
+}
+
+function start() {
+  render()
+  for (const name of Object.keys(VIEWS)) void load(name)
+}
+
+async function load(name) {
+  const page = pages[name]
+  if (page.loading) return
+  const mine = round
+  page.loading = true
+  showStatus()
+  try {
+    // 流量的数据由 onCloudflare 一批批送来
+    if (name === 'cloudflare') await admin.cloudflare()
+    else update(name, mine, await call('GET', name))
+    page.error = ''
+  } catch (error) {
+    page.error = error.message
+  }
+  page.loading = false
+  page.at = Date.now()
+  if (mine === round) showStatus()
+}
+
+function update(name, mine, data) {
+  if (mine !== round) return
+  const version = JSON.stringify(data)
+  if (version === pages[name].version) return
+  Object.assign(pages[name], { data, version })
+  if (name === tab) render()
+}
+
+admin.onCloudflare((part) => {
+  if (!expiresAt) return
+  const { done: _, ...rest } = part
+  update('cloudflare', round, { ...pages.cloudflare.data, error: undefined, ...rest })
+})
+
+function render() {
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab))
+  const { data } = pages[tab]
+  // 重画时保留表格滚动到的位置
+  const scroll = [...document.querySelectorAll('.scroll')].map((n) => n.scrollTop)
+  const nodes = data ? VIEWS[tab](data) : []
+  const old = [...$('content').children]
+  // 反馈页的卡片会重复使用：没有变化就不碰，免得打断输入
+  if (nodes.length !== old.length || nodes.some((n, i) => n !== old[i])) $('content').replaceChildren(...nodes)
+  document.querySelectorAll('.scroll').forEach((n, i) => (n.scrollTop = $('content').dataset.tab === tab ? (scroll[i] ?? 0) : 0))
+  $('content').dataset.tab = tab
+  showStatus()
+}
+
+function showStatus() {
+  const page = pages[tab]
+  $('message').textContent = page.error || (page.loading ? (page.data ? '正在更新…' : '正在读取…') : page.at ? `${new Date(page.at).toLocaleTimeString('zh-CN', { hour12: false })} 更新，每 ${REFRESH_MS / 1000} 秒自动刷新` : '')
+  $('message').className = page.error ? 'error' : 'muted'
+}
+
+setInterval(() => {
+  // 只刷新正在看的那一页；窗口最小化时不刷新
+  if (expiresAt && document.visibilityState === 'visible') void load(tab)
+}, REFRESH_MS)
+
+$('login').addEventListener('click', async () => {
+  if (await guarded($('login'), login)) await refreshState()
+})
+$('enroll').addEventListener('click', () => void guarded($('enroll'), enroll))
+$('logout').addEventListener('click', async () => {
+  await admin.logout(site())
+  await refreshState()
+})
+$('site').addEventListener('change', () => void refreshState())
+$('refresh').addEventListener('click', () => void load(tab))
+for (const b of document.querySelectorAll('[data-tab]')) {
+  b.addEventListener('click', () => {
+    tab = b.dataset.tab
+    render()
+    void load(tab)
+  })
+}
+await refreshState()
