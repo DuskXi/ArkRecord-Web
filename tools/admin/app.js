@@ -262,7 +262,9 @@ function sync(scopes) {
   const today = days.at(-1)
   if (!today) return [note('还没有数据：这个网站还没有部署同步统计，或者部署之后还没有人同步。')]
   const rate = today.ok + today.error ? `${((today.ok / (today.ok + today.error)) * 100).toFixed(1)}%` : '—'
-  const months = pick('sync-month:').toReversed().map((m) => [m, get(`sync-month:${m}`, 'accounts:arknights'), get(`sync-month:${m}`, 'accounts:endfield')])
+  // 次数直接由每天的相加，和密钥、账号都无关；没有设置密钥的日子也有
+  const total = (key, prefix = '') => days.filter((d) => d.day.startsWith(prefix)).reduce((n, d) => n + d[key], 0)
+  const months = [...new Set(days.map((d) => d.day.slice(0, 7)))].toReversed().map((m) => [m, get(`sync-month:${m}`, 'accounts:arknights'), total('akTimes', m), get(`sync-month:${m}`, 'accounts:endfield'), total('efTimes', m)])
   // 整理每天 0:01 由服务器的闹钟执行；26 小时没有执行就是出问题了
   const rolled = get('sync-meta', 'rolled')
   const late = rolled && Date.now() - rolled > 26 * 3_600_000
@@ -275,15 +277,16 @@ function sync(scopes) {
     tiles([
       ['今天的账号（方舟）', today.ak],
       ['今天的账号（终末地）', today.ef],
-      ['今天同步次数', today.akTimes + today.efTimes],
+      ['今天成功同步次数', today.akTimes + today.efTimes],
+      ['累计成功同步次数', total('akTimes') + total('efTimes')],
       ['今天登录过期', today.expired],
       ['今天接口成功率', rate],
     ]),
     card('每天的账号数：深色是方舟，浅色是终末地', chart(days, '每天同步的账号数')),
     churnCard,
-    card('每月去重的账号', table(['月份', '方舟', '终末地'], months)),
+    card('每月：去重的账号、成功同步次数', table(['月份', '方舟账号', '方舟同步', '终末地账号', '终末地同步'], months)),
     card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '接口成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
-    note('账号数几乎精确：偶尔有两个账号落在同一格，按比例换算后，1000 个账号误差约 ±3。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。桌面版直接连接鹰角，不在里面。'),
+    note('账号数几乎精确：偶尔有两个账号落在同一格，按比例换算后，1000 个账号误差约 ±3。同步次数不是估算的，同一个账号同步几次就算几次，和密钥无关。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。桌面版直接连接鹰角，不在里面。'),
   ]
 }
 
