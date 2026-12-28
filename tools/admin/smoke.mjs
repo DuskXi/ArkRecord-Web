@@ -80,6 +80,8 @@ async function run() {
   check('显示剩余时间', /30 分钟/.test(await js("document.getElementById('timer').textContent")))
   check('界面拿不到会话令牌', !(await js("window.admin.state('production').then(JSON.stringify)")).includes('token'))
 
+  await js("document.querySelector('[data-tab=sync]').click()")
+  check('同步页能打开', await until('同步页', () => js("/每两周一期|还没有数据/.test(document.getElementById('content').textContent)")))
   await js("document.querySelector('[data-tab=feedback]').click()")
   await until('反馈列表', () => js("document.querySelectorAll('article').length === 1"))
   check('反馈按纯文本显示', (await js("document.querySelector('article .body').textContent")) === text && (await js("document.querySelectorAll('#content img').length")) === 0)

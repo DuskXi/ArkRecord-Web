@@ -214,6 +214,41 @@ function stats(scopes) {
   ]
 }
 
+/** 同步统计（worker/sync-stats.ts）：和统计页是同一次请求拿到的数据 */
+function sync(scopes) {
+  const pick = (prefix) => Object.keys(scopes).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)).toSorted()
+  const get = (scope, key) => scopes[scope]?.[key] ?? 0
+  const days = eachDay(pick('sync-day:')).map((day) => {
+    const n = (key) => get(`sync-day:${day}`, key)
+    const steps = ['login', 'verify', 'sync:arknights', 'sync:endfield']
+    const all = (outcome) => steps.reduce((t, s) => t + n(`${s}:${outcome}`), 0)
+    const [ak, ef] = [n('accounts:arknights'), n('accounts:endfield')]
+    const [akTimes, efTimes] = [n('sync:arknights:ok'), n('sync:endfield:ok')]
+    return { day, a: ak, b: ef, tip: `方舟 ${ak} 个账号，终末地 ${ef} 个`, ak, ef, akTimes, efTimes, ok: all('ok'), expired: all('expired'), error: all('error') }
+  })
+  const today = days.at(-1)
+  if (!today) return [note('还没有数据：这个网站还没有部署同步统计，或者部署之后还没有人同步。')]
+  const rate = today.ok + today.error ? `${((today.ok / (today.ok + today.error)) * 100).toFixed(1)}%` : '—'
+  const periods = pick('sync-period:').toReversed().map((first) => {
+    const n = (key) => scopes[`sync-period:${first}`]?.[key]
+    const pair = (key) => ['arknights', 'endfield'].map((g) => n(`${key}:${g}`) ?? '—').join(' / ')
+    return [first, pair('accounts'), pair('times'), pair('days1'), pair('days2'), pair('days6'), pair('kept'), pair('gone')]
+  })
+  return [
+    tiles([
+      ['今天的账号（方舟）', today.ak],
+      ['今天的账号（终末地）', today.ef],
+      ['今天同步次数', today.akTimes + today.efTimes],
+      ['今天登录过期', today.expired],
+      ['今天接口成功率', rate],
+    ]),
+    card('每天的账号数：深色是方舟，浅色是终末地', chart(days, '每天同步的账号数')),
+    card('每两周一期（方舟 / 终末地）', table(['开始', '账号', '同步次数', '用过 1 天', '2–5 天', '6 天以上', '上期也来过', '连续两期没来'], periods)),
+    card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '请求成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
+    note('账号数是估算的：120 个左右误差约 ±4，300 个约 ±10。成功率不算登录过期。最上面一期还没结束；上期留存要在一期结束后才算，不到 50 个账号的一期不留明细，它和下一期的留存显示“—”。桌面版直接连接鹰角，不在里面。'),
+  ]
+}
+
 const CATEGORY = { bug: '问题 / 报错', data: '数据不对', suggestion: '建议', other: '其他' }
 const STATUS = { new: '未处理', read: '已查看', replied: '已回复', closed: '已关闭' }
 const GAME = { arknights: '明日方舟', endfield: '终末地' }
@@ -291,9 +326,12 @@ function cloudflare(r) {
   ]
 }
 
-// ───────────── 加载：登录后三页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
+// ───────────── 加载：登录后几页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
 
-const VIEWS = { stats, feedback, cloudflare }
+const VIEWS = { stats, sync, feedback, cloudflare }
+/** 同步页的数据就在统计接口里，不单独请求 */
+const SOURCE = { sync: 'stats' }
+const sourceOf = (name) => SOURCE[name] ?? name
 const REFRESH_MS = 20_000
 /** 每一页的数据、错误、是否正在读、上次更新时间 */
 let pages = {}
@@ -310,10 +348,11 @@ function reset() {
 
 function start() {
   render()
-  for (const name of Object.keys(VIEWS)) void load(name)
+  for (const name of Object.keys(pages)) void load(name)
 }
 
-async function load(name) {
+async function load(view) {
+  const name = sourceOf(view)
   const page = pages[name]
   if (page.loading) return
   const mine = round
@@ -337,7 +376,7 @@ function update(name, mine, data) {
   const version = JSON.stringify(data)
   if (version === pages[name].version) return
   Object.assign(pages[name], { data, version })
-  if (name === tab) render()
+  if (name === sourceOf(tab)) render()
 }
 
 admin.onCloudflare((part) => {
@@ -348,7 +387,7 @@ admin.onCloudflare((part) => {
 
 function render() {
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab))
-  const { data } = pages[tab]
+  const { data } = pages[sourceOf(tab)]
   // 重画时保留表格滚动到的位置
   const scroll = [...document.querySelectorAll('.scroll')].map((n) => n.scrollTop)
   const nodes = data ? VIEWS[tab](data) : []
@@ -361,7 +400,7 @@ function render() {
 }
 
 function showStatus() {
-  const page = pages[tab]
+  const page = pages[sourceOf(tab)]
   $('message').textContent = page.error || (page.loading ? (page.data ? '正在更新…' : '正在读取…') : page.at ? `${new Date(page.at).toLocaleTimeString('zh-CN', { hour12: false })} 更新，每 ${REFRESH_MS / 1000} 秒自动刷新` : '')
   $('message').className = page.error ? 'error' : 'muted'
 }

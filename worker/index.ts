@@ -9,7 +9,7 @@
  *   - 作者用安全密钥登录后查看统计历史、回复反馈（见 admin.ts）；
  *   - 云同步（见 cloud.ts、cloud-vault.ts），只保存浏览器加密后的密文；核实鹰角 token 的代码只在 hg-verify.ts；
  *   - AI agent 用 Accept: text/markdown 请求页面时，返回公开的 Markdown 说明（见 pages.ts）。
- * 转发时不记录、不存储任何请求或响应内容。
+ * 转发时不记录、不存储请求或响应内容；只留下同步次数和无法还原出 UID 的格子号，用来估算有多少账号在用（见 sync-stats.ts）。
  * 静态文件由 Cloudflare 直接返回，不经过这里的代码；页面地址经过这里只为上面的 Markdown（见 wrangler.jsonc 的 run_worker_first）。
  *
  * 鹰角 token 只存在于处理请求时的内存里：

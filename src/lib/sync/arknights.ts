@@ -140,7 +140,7 @@ export async function syncArknights(
 
   report('正在登录')
   const oauth = await grantOAuthToken(accountToken)
-  const u8 = await getU8Token(oauth, account.uid)
+  const u8 = await getU8Token(oauth, account.uid, 'arknights')
   const session = await roleLogin(account.uid, u8)
 
   report('正在读取寻访类别')

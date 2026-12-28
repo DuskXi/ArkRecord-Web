@@ -53,7 +53,7 @@ const sources = [
         <div v-for="item in [
           { icon: 'i-lucide-hard-drive', title: '数据只在你的浏览器里', desc: '寻访记录、统计结果、账号 token 都保存在本机的 IndexedDB 中，本站没有用户系统。开启云同步时，服务器只保存你在浏览器里加密好的密文。' },
           { icon: 'i-lucide-cpu', title: '计算全部在本地完成', desc: '保底、运气百分位、各种图表都由你的浏览器计算，不依赖任何人的数据。' },
-          { icon: 'i-lucide-route', title: '转发只为绕过浏览器限制', desc: '鹰角的接口不允许网页直接调用，本站的 Worker 只做转发：token 放在请求体里，不出现在网址中；不记录、不存储，也不对其他网站开放。' },
+          { icon: 'i-lucide-route', title: '转发只为绕过浏览器限制', desc: '鹰角的接口不允许网页直接调用，本站的 Worker 只做转发：token 放在请求体里，不出现在网址中；不保存 token 和寻访记录，也不对其他网站开放。' },
         ]" :key="item.title" class="rounded-(--ui-radius) border border-default p-5">
           <UIcon :name="item.icon" class="size-5 text-primary" />
           <p class="mt-3 font-semibold text-highlighted">{{ item.title }}</p>
@@ -139,6 +139,13 @@ const sources = [
               也可以<UButton label="重新查看网站介绍" variant="link" size="xs" class="p-0 align-baseline" @click="app.welcomeOpen = true" />。
             </li>
             <li>实现见源码 <code class="font-mono text-xs">src/lib/usage.ts</code> 与 <code class="font-mono text-xs">worker/stats.ts</code>。</li>
+            <li>
+              <b class="text-highlighted">同步统计</b>（所有从鹰角同步的人都算在内，和上面的选择无关）：服务器记下每天同步成功、失败的总次数；
+              再把你的 UID 哈希后<b class="text-highlighted">只留下 0–511 的一个格子号</b>，记这一格这两周活跃了几天、同步了几次，用来估算有多少账号在用。
+              上百万个可能的 UID 共用一格，格子号无法还原出 UID，没有密钥可以解开。不保存 UID、IP、具体时间、token 和寻访记录；
+              当天的格子第二天删除，按期的最多留 3 期。存了什么、为什么认不出你、最坏会怎样，见
+              <ULink :to="`${SECURITY_URL}#同步统计`" target="_blank" class="text-primary">安全说明的“同步统计”</ULink>。
+            </li>
             <li>
               <b class="text-highlighted">站内反馈</b>（与统计无关）：只在你在“反馈”页主动提交时发送，保存在本站的 Cloudflare 存储里，只有作者能看到；
               内容只有你填写的文字和联系方式，以及网站版本、当前游戏，不记录 IP、账号或 UID。见 <code class="font-mono text-xs">worker/feedback.ts</code>。

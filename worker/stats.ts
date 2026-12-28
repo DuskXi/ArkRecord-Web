@@ -13,6 +13,8 @@
  * 用户可以在网站的“关于”页关闭统计。
  */
 
+import { initSyncSchema, liveSync, parseSyncRecord, recordSync, rollSync } from './sync-stats'
+
 export const STATS_PREFIX = '/api/stats/'
 export const GAMES = ['arknights', 'endfield'] as const
 type GameName = (typeof GAMES)[number]
@@ -101,9 +103,10 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
   }
 }
 
-/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录 */
-export function readHistory(sql: SqlLike): Record<string, Record<string, number>> {
-  const out: Record<string, Record<string, number>> = {}
+/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录；同步统计的格子（sync-stats.ts）不在里面 */
+export function readHistory(sql: SqlLike, now = Date.now()): Record<string, Record<string, number>> {
+  rollSync(sql, cnDay(now))
+  const out = liveSync(sql, cnDay(now))
   for (const r of sql.exec('SELECT scope, key, value FROM counters ORDER BY scope, key').toArray()) {
     ;(out[String(r.scope)] ??= {})[String(r.key)] = Number(r.value)
   }
@@ -116,10 +119,23 @@ export function readHistory(sql: SqlLike): Record<string, Record<string, number>
  */
 export class UsageStats {
   private readonly sql: SqlLike
+  private readonly storage: Pick<DurableObjectStorage, 'getAlarm' | 'setAlarm'>
 
   constructor(state: DurableObjectState) {
     this.sql = state.storage.sql as unknown as SqlLike
+    this.storage = state.storage
     initSchema(this.sql)
+    initSyncSchema(this.sql)
+  }
+
+  /** 北京时间零点过后执行：即使之后没有人访问，前一天的格子也会按时删掉 */
+  async alarm(): Promise<void> {
+    rollSync(this.sql, cnDay(Date.now()))
+  }
+
+  private async rollAtMidnight(): Promise<void> {
+    if ((await this.storage.getAlarm()) !== null) return
+    await this.storage.setAlarm(Date.parse(`${cnDay(Date.now())}T00:00:00+08:00`) + 86_400_000 + 60_000)
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -128,6 +144,14 @@ export class UsageStats {
       const ping = parsePing(await request.json().catch(() => null))
       if (!ping) return new Response(null, { status: 400 })
       recordPing(this.sql, ping)
+      return new Response(null, { status: 204 })
+    }
+    // 只由 proxy.ts 在转发之后调用
+    if (request.method === 'POST' && pathname === '/sync') {
+      const record = parseSyncRecord(await request.json().catch(() => null))
+      if (!record) return new Response(null, { status: 400 })
+      recordSync(this.sql, record, cnDay(Date.now()))
+      if (record.cell !== undefined) await this.rollAtMidnight()
       return new Response(null, { status: 204 })
     }
     // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内

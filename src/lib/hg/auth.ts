@@ -66,9 +66,10 @@ export async function listBindings(oauthToken: string, game: Game): Promise<Bind
   })
 }
 
-export async function getU8Token(oauthToken: string, uid: string): Promise<string> {
+export async function getU8Token(oauthToken: string, uid: string, game: Game): Promise<string> {
   const { data } = await hg<{ token: string }>('binding', '/account/binding/v1/u8_token_by_uid', {
     body: { token: oauthToken, uid },
+    game,
   })
   return data.token
 }

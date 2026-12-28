@@ -12,6 +12,7 @@ import { handleImage, IMAGE_PREFIX } from './images'
 import { handlePage, PAGES } from './pages'
 import { checkSameOrigin, rateLimitClient } from './security'
 import { parsePing, STATS_PREFIX } from './stats'
+import { cellOf, outcomeOf, SYNC_GAMES, type SyncGame, type SyncRecord, watchedStep } from './sync-stats'
 import { findRoute, type Limiter, type Route, type Upstream } from './upstreams'
 
 export interface Env extends CloudEnv, AdminEnv {
@@ -44,7 +45,8 @@ const QUERY_KEY_PATTERN = /^[\w-]{1,64}$/
 
 /**
  * 浏览器发给 /api/hg/* 的请求一律是 POST，所有参数都在请求体里：
- *   { query?: 上游的查询参数, body?: 上游的 JSON 请求体, roleToken?: 角色 token, akCookie?: ak-user-center Cookie }
+ *   { query?: 上游的查询参数, body?: 上游的 JSON 请求体, roleToken?: 角色 token, akCookie?: ak-user-center Cookie,
+ *     game?: 正在同步哪个游戏（只用于同步统计，不发给上游） }
  * 这样 token 不会出现在发给 Worker 的网址或请求头里（Cloudflare 的统计、安全事件可能记录网址，
  * 实时日志会显示请求头，但都不包含请求体）。上游实际用的方法见 upstreams.ts 中每条路由的 method。
  */
@@ -53,6 +55,7 @@ export interface ProxyEnvelope {
   body?: Record<string, unknown>
   roleToken?: string
   akCookie?: string
+  game?: SyncGame
 }
 
 const isPlainObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -66,8 +69,8 @@ export function parseEnvelope(text: string, route: Route): ProxyEnvelope | null 
     return null
   }
   if (!isPlainObject(value)) return null
-  if (Object.keys(value).some((key) => !['query', 'body', 'roleToken', 'akCookie'].includes(key))) return null
-  const { query = {}, body, roleToken, akCookie } = value
+  if (Object.keys(value).some((key) => !['query', 'body', 'roleToken', 'akCookie', 'game'].includes(key))) return null
+  const { query = {}, body, roleToken, akCookie, game } = value
   if (!isPlainObject(query)) return null
   const entries = Object.entries(query)
   if (entries.length > MAX_QUERY_PARAMS) return null
@@ -76,18 +79,20 @@ export function parseEnvelope(text: string, route: Route): ProxyEnvelope | null 
   if (route.method === 'GET' ? body !== undefined : !isPlainObject(body)) return null
   if (roleToken !== undefined && (typeof roleToken !== 'string' || !ROLE_TOKEN_PATTERN.test(roleToken))) return null
   if (akCookie !== undefined && (typeof akCookie !== 'string' || !COOKIE_VALUE_PATTERN.test(akCookie))) return null
+  if (game !== undefined && !(SYNC_GAMES as readonly unknown[]).includes(game)) return null
   return {
     query: query as Record<string, string>,
     ...(body === undefined ? {} : { body: body as Record<string, unknown> }),
     ...(roleToken === undefined ? {} : { roleToken }),
     ...(akCookie === undefined ? {} : { akCookie }),
+    ...(game === undefined ? {} : { game: game as SyncGame }),
   }
 }
 
 /** Worker 的请求入口 */
 export async function handleRequest(request: Request, env: Env, ctx?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   const url = new URL(request.url)
-  if (url.pathname.startsWith(API_PREFIX)) return handleProxy(request, env, url)
+  if (url.pathname.startsWith(API_PREFIX)) return handleProxy(request, env, url, ctx)
   if (url.pathname.startsWith(STATS_PREFIX)) return handleStats(request, env, url, ctx)
   if (url.pathname === FEEDBACK_PREFIX || url.pathname.startsWith(`${FEEDBACK_PREFIX}/`)) return handleFeedback(request, env, url)
   if (url.pathname.startsWith(ADMIN_PREFIX)) return handleAdmin(request, env, url, () => withinRateLimit(env, 'auth', request))
@@ -112,7 +117,7 @@ export async function handleRequest(request: Request, env: Env, ctx?: Pick<Execu
   return proxyError(404, 'not_found')
 }
 
-export async function handleProxy(request: Request, env: Env, url: URL): Promise<Response> {
+export async function handleProxy(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   if (request.method === 'OPTIONS') return proxyError(405, 'preflight_not_allowed')
 
   const rejection = checkSameOrigin(request)
@@ -154,7 +159,23 @@ export async function handleProxy(request: Request, env: Env, url: URL): Promise
     // 不把错误信息带出去：其中可能有带 token 的上游地址
     return proxyError(502, 'upstream_unreachable')
   }
+  const step = watchedStep(rest.slice(0, slash), match.route.path)
+  if (step && env.STATS && ctx) ctx.waitUntil(countSync(env.STATS, step, envelope, upstreamResponse.clone()))
   return buildClientResponse(upstreamResponse, match.upstream)
+}
+
+/** 同步统计（sync-stats.ts）：在响应返回给浏览器之后进行，出错不影响同步。UID 只在这里算出格子号，不往下传 */
+async function countSync(stats: DurableObjectNamespace, step: string, envelope: ProxyEnvelope, response: Response): Promise<void> {
+  try {
+    const record: SyncRecord = { step, outcome: outcomeOf(response.status, await response.text()) }
+    const uid = envelope.body?.uid
+    if (step === 'verify' && record.outcome === 'ok' && envelope.game && typeof uid === 'string') {
+      Object.assign(record, { game: envelope.game, cell: await cellOf(envelope.game, uid) })
+    }
+    await stats.get(stats.idFromName('global')).fetch('https://stats/sync', { method: 'POST', body: JSON.stringify(record) })
+  } catch {
+    // 少记一次没关系
+  }
 }
 
 const SUMMARY_CACHE_SECONDS = 300

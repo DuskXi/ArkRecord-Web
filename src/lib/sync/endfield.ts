@@ -77,7 +77,7 @@ export async function syncEndfield(
   report('正在登录')
   const meta = await loadEfMeta()
   const oauth = await grantOAuthToken(accountToken)
-  const token = await getU8Token(oauth, account.uid)
+  const token = await getU8Token(oauth, account.uid, 'endfield')
   await fillRole(account, oauth)
 
   const existing = new Set(
