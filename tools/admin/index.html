@@ -30,7 +30,7 @@
         <div id="enrolled" hidden>
           <p>
             已经复制到剪贴板。在 Cloudflare 后台打开 Worker（正式站 <code>arkrecord</code>，测试站 <code>arkrecord-next</code>）→ 设置 → 变量和机密 → 添加，类型选“机密”，名称填
-            <code>ADMIN_PASSKEYS</code>，值填下面的内容。已经有别的密钥时，把花括号里的内容加进原来的方括号，用逗号隔开。
+            <code>ADMIN_PASSKEYS</code>，值填下面的内容。已经登记过别的密钥时，不要改原来那条，再加一条，名称用 <code>ADMIN_PASSKEYS_2</code>。
           </p>
           <textarea id="passkey" readonly rows="5"></textarea>
         </div>

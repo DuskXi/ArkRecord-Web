@@ -13,6 +13,7 @@ import {
   login,
   newChallenge,
   parsePasskeys,
+  registeredPasskeys,
   type Passkey,
   SESSION_MS,
   type SqlLike,
@@ -184,6 +185,16 @@ describe('管理接口', () => {
       expect((await call('POST', 'challenge', {})).status, String(value)).toBe(404)
     }
     expect(parsePasskeys('{"id":"a","publicKey":"b"}')).toHaveLength(1)
+  })
+
+  it('每把密钥单独一条变量，可以再加、单独删；某一条写坏了不影响其他的', async () => {
+    const { env, enter } = await setup()
+    const backup = await securityKey('key2')
+    const all = { ...env, ADMIN_PASSKEYS_2: JSON.stringify([backup.passkey]), ADMIN_PASSKEYS_BAD: '{', ADMIN_PASSKEYSX: env.ADMIN_PASSKEYS, SYNC_PEPPER: env.ADMIN_PASSKEYS }
+    expect(registeredPasskeys(all).map((k) => k.id)).toEqual(['key1', 'key2'])
+    expect(registeredPasskeys({ ADMIN_PASSKEYS_2: all.ADMIN_PASSKEYS_2 })).toHaveLength(1)
+    Object.assign(env, { ADMIN_PASSKEYS_2: all.ADMIN_PASSKEYS_2 })
+    expect(await enter()).toHaveLength(43)
   })
 
   it('没登录时什么都读不到，超过频率时拒绝', async () => {
