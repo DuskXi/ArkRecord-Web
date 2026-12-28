@@ -204,6 +204,22 @@ describe('存储', () => {
     expect(all(late)).toEqual(all(daily))
   })
 
+  it('从来没有整理过，读到的数字也和整理过的一样；自动刷新时不会只返回旧日子的一部分', () => {
+    const [rolled, raw] = [setup(), setup()]
+    const today = day(80)
+    for (const sql of [rolled, raw]) {
+      for (let n = 0; n <= 80; n++) for (const c of [n % 9, 100 + (n % 4)]) hit(sql, c, day(n), n % 3 ? 'arknights' : 'endfield')
+    }
+    rollSync(rolled, today)
+    const [want, got] = [rolled, raw].map((sql) => readHistory(sql, at(today)))
+    expect(got).toEqual(want)
+    expect(got![`sync-day:${day(1)}`]).toMatchObject({ 'accounts:arknights': 2 })
+    expect(got!['sync-month:2027-02']!['accounts:arknights']).toBeGreaterThan(5)
+    const recent = readHistory(raw, at(today), day(79))
+    for (const [scope, value] of Object.entries(recent)) expect(value, scope).toEqual(got![scope])
+    expect(Object.keys(recent).filter((k) => k.startsWith('sync-day:'))).toHaveLength(2)
+  })
+
   it('同一份数据，换个口径就能重新算流失', () => {
     const sql = setup()
     const range = (from: number, to: number, n: number) => {
