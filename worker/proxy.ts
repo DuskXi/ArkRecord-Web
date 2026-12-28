@@ -4,6 +4,7 @@
  */
 
 import { CLOUD_PREFIX } from '../shared/cloud-protocol'
+import { ADMIN_PREFIX, type AdminEnv, handleAdmin } from './admin'
 import { type CloudEnv, handleCloud } from './cloud'
 import { FEEDBACK_PREFIX, hashToken, newFeedbackId, newFeedbackToken, parseFeedback } from './feedback'
 import { GAMEDATA_PREFIX, handleGamedata } from './gamedata'
@@ -13,7 +14,7 @@ import { checkSameOrigin, rateLimitClient } from './security'
 import { parsePing, STATS_PREFIX } from './stats'
 import { findRoute, type Limiter, type Route, type Upstream } from './upstreams'
 
-export interface Env extends CloudEnv {
+export interface Env extends CloudEnv, AdminEnv {
   ASSETS?: Fetcher
   RL_AUTH?: RateLimit
   RL_DATA?: RateLimit
@@ -89,6 +90,7 @@ export async function handleRequest(request: Request, env: Env, ctx?: Pick<Execu
   if (url.pathname.startsWith(API_PREFIX)) return handleProxy(request, env, url)
   if (url.pathname.startsWith(STATS_PREFIX)) return handleStats(request, env, url, ctx)
   if (url.pathname === FEEDBACK_PREFIX || url.pathname.startsWith(`${FEEDBACK_PREFIX}/`)) return handleFeedback(request, env, url)
+  if (url.pathname.startsWith(ADMIN_PREFIX)) return handleAdmin(request, env, url, () => withinRateLimit(env, 'auth', request))
   if (url.pathname.startsWith(CLOUD_PREFIX)) return handleCloud(request, env, url)
   if (url.pathname.startsWith(IMAGE_PREFIX)) {
     return handleImage(request, url, {
@@ -213,10 +215,11 @@ const MAX_FEEDBACK_BYTES = 8192
 /**
  * 站内反馈（见 feedback.ts）：
  *   POST /api/feedback   只接受本站页面的请求，受单独的限速保护；返回反馈编号和凭证，凭证只交给提交者，服务端只存它的哈希。
- * 用户查看回复（GET /api/feedback/{id}）和作者端还没有实现，见 feedback.ts 开头的说明。
+ *   GET  /api/feedback/{id}   提交者查看处理状态和回复，凭证放在请求头 x-feedback-token 里。
+ * 作者端在 admin.ts。
  */
 export async function handleFeedback(request: Request, env: Env, url: URL): Promise<Response> {
-  if (url.pathname !== FEEDBACK_PREFIX) return proxyError(404, 'not_found')
+  if (url.pathname !== FEEDBACK_PREFIX) return feedbackReply(request, env, url)
   if (request.method !== 'POST') return proxyError(405, 'method_not_allowed')
   const rejection = checkSameOrigin(request)
   if (rejection) return proxyError(403, rejection)
@@ -244,6 +247,21 @@ export async function handleFeedback(request: Request, env: Env, url: URL): Prom
     if (res.status !== 409) return proxyError(502, 'feedback_unavailable')
   }
   return proxyError(502, 'feedback_unavailable')
+}
+
+async function feedbackReply(request: Request, env: Env, url: URL): Promise<Response> {
+  if (request.method !== 'GET') return proxyError(405, 'method_not_allowed')
+  const rejection = checkSameOrigin(request)
+  if (rejection) return proxyError(403, rejection)
+  if (!(await withinRateLimit(env, 'data', request))) return proxyError(429, 'rate_limited', { 'retry-after': '60' })
+  const id = url.pathname.slice(FEEDBACK_PREFIX.length + 1)
+  const token = request.headers.get('x-feedback-token') ?? ''
+  if (!/^FB-[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(id) || !/^[\w-]{43}$/.test(token)) return proxyError(404, 'not_found')
+  if (!env.FEEDBACK) return proxyError(503, 'feedback_unavailable')
+  const stub = env.FEEDBACK.get(env.FEEDBACK.idFromName('global'))
+  const res = await stub.fetch('https://feedback/status', { method: 'POST', body: JSON.stringify({ id, tokenHash: await hashToken(token) }) })
+  if (!res.ok) return proxyError(res.status === 404 ? 404 : 502, res.status === 404 ? 'not_found' : 'feedback_unavailable')
+  return new Response(await res.text(), { headers: { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } })
 }
 
 async function withinRateLimit(env: Env, limiter: Limiter | 'feedback', request: Request): Promise<boolean> {

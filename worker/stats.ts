@@ -101,6 +101,15 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
   }
 }
 
+/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录 */
+export function readHistory(sql: SqlLike): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {}
+  for (const r of sql.exec('SELECT scope, key, value FROM counters ORDER BY scope, key').toArray()) {
+    ;(out[String(r.scope)] ??= {})[String(r.key)] = Number(r.value)
+  }
+  return out
+}
+
 /**
  * 全站共用一个实例（idFromName('global')）。Durable Object 单线程执行，计数不会互相覆盖；
  * SQLite 在实例本地，单次上报只需几微秒。
@@ -121,6 +130,8 @@ export class UsageStats {
       recordPing(this.sql, ping)
       return new Response(null, { status: 204 })
     }
+    // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内
+    if (request.method === 'GET' && pathname === '/history') return Response.json(readHistory(this.sql))
     if (request.method === 'GET' && pathname === '/summary') return Response.json(readSummary(this.sql))
     return new Response(null, { status: 404 })
   }

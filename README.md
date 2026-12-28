@@ -173,6 +173,7 @@ src/
   lib/cloud/      云同步：编码、加密、密码规则、流程
   lib/merge.ts    同一条记录多个版本时保留哪一个（与顺序无关）
 shared/           浏览器与 Worker 共用的云同步协议
+tools/admin/      作者专用的管理工具（Electron，安全密钥登录）：看统计、回复反馈
 worker/           Cloudflare Worker：转发、同源检查、限速、图片缓存、使用统计、站内反馈、云同步存储
                   （读取鹰角 token 的云同步代码只在 worker/hg-verify.ts，见 SECURITY.md）
 scripts/          构建时的游戏数据同步、旧版网页构建

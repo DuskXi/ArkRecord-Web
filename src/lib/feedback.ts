@@ -3,7 +3,7 @@
  *
  * 提交后得到反馈编号和凭证，只保存在这个浏览器的 localStorage 里：
  *   - 不同步、不进入导出文件；清除浏览器数据或换设备就找不回来，以后的回复也就看不到了；
- *   - 凭证留给以后的“查看回复”功能使用（还没有实现，见 worker/feedback.ts 开头的说明）。
+ *   - 凭证用来在反馈页查看处理状态和作者的回复（loadFeedbackReply）。
  */
 import type { Game } from './types'
 
@@ -22,7 +22,7 @@ export const MAX_CONTACT_LENGTH = 200
 
 export interface FeedbackRef {
   id: string
-  /** 以后查看回复时证明是提交者本人；不要展示或分享 */
+  /** 查看回复时证明是提交者本人；不要展示或分享 */
   token: string
   createdAt: number
   category: FeedbackCategory
@@ -87,4 +87,22 @@ export async function submitFeedback(input: FeedbackSubmission): Promise<{ ref: 
   const message = input.message.trim()
   const ref: FeedbackRef = { id, token, createdAt: Date.now(), category: input.category, excerpt: message.slice(0, 60) }
   return { ref, saved: saveFeedbackRef(ref) }
+}
+
+export interface FeedbackReply {
+  status: 'new' | 'read' | 'replied' | 'closed'
+  reply: string | null
+  repliedAt: number | null
+}
+
+export const FEEDBACK_STATUS_LABEL: Record<FeedbackReply['status'], string> = { new: '已提交', read: '已查看', replied: '已回复', closed: '已处理' }
+
+/** 查看一条反馈的处理状态和回复；查不到或网络失败时返回 null */
+export async function loadFeedbackReply(ref: Pick<FeedbackRef, 'id' | 'token'>): Promise<FeedbackReply | null> {
+  try {
+    const res = await fetch(`/api/feedback/${encodeURIComponent(ref.id)}`, { headers: { 'x-arkrecord-client': '1', 'x-feedback-token': ref.token } })
+    return res.ok ? ((await res.json()) as FeedbackReply) : null
+  } catch {
+    return null
+  }
 }

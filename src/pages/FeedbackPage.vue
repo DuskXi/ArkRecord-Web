@@ -1,15 +1,18 @@
 <script setup lang="ts">
 import { useClipboard } from '@vueuse/core'
-import { computed, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import PageShell from '@/components/shell/PageShell.vue'
 import SectionHeader from '@/components/ui/SectionHeader.vue'
 import {
   FEEDBACK_CATEGORIES,
   type FeedbackCategory,
+  FEEDBACK_STATUS_LABEL,
   FeedbackError,
   type FeedbackRef,
+  type FeedbackReply,
   GITHUB_ISSUES_URL,
   listFeedbackRefs,
+  loadFeedbackReply,
   MAX_CONTACT_LENGTH,
   MAX_MESSAGE_LENGTH,
   submitFeedback,
@@ -29,6 +32,15 @@ const submitting = ref(false)
 const refs = ref<FeedbackRef[]>(listFeedbackRefs())
 /** 刚提交的那一条，突出显示 */
 const latest = ref<string | null>(null)
+
+/** 编号 → 处理状态和回复；打开页面时查一次，查不到的不显示 */
+const replies = ref<Record<string, FeedbackReply>>({})
+onMounted(async () => {
+  for (const r of refs.value.slice(0, 20)) {
+    const reply = await loadFeedbackReply(r)
+    if (reply) replies.value[r.id] = reply
+  }
+})
 
 const canSubmit = computed(() => message.value.trim().length >= 4 && message.value.length <= MAX_MESSAGE_LENGTH && !submitting.value)
 const categoryLabel = (value: string) => FEEDBACK_CATEGORIES.find((c) => c.value === value)?.label ?? value
@@ -142,10 +154,15 @@ async function copyId(id: string) {
             <UButton icon="i-lucide-copy" size="xs" color="neutral" variant="ghost" aria-label="复制编号" @click="copyId(r.id)" />
             <UBadge :label="categoryLabel(r.category)" color="neutral" variant="subtle" size="sm" />
             <span class="text-xs text-dimmed">{{ formatDateTime(r.createdAt) }}</span>
+            <UBadge v-if="replies[r.id]" :label="FEEDBACK_STATUS_LABEL[replies[r.id]!.status]" :color="replies[r.id]!.reply ? 'success' : 'neutral'" variant="outline" size="sm" />
             <span class="w-full truncate text-xs text-muted">{{ r.excerpt }}</span>
+            <div v-if="replies[r.id]?.reply" class="w-full border-l-2 border-primary pl-3 text-sm leading-relaxed">
+              <p class="text-xs text-dimmed">作者回复{{ replies[r.id]!.repliedAt ? ` · ${formatDateTime(replies[r.id]!.repliedAt!)}` : '' }}</p>
+              <p class="whitespace-pre-wrap break-words">{{ replies[r.id]!.reply }}</p>
+            </div>
           </li>
         </ul>
-        <p class="mt-2 text-xs text-dimmed">状态：已收到。查看回复的功能还在开发中，届时用这里的编号查看。</p>
+        <p class="mt-2 text-xs text-dimmed">有回复时会显示在这里，只有提交反馈的这个浏览器能看到。</p>
       </section>
     </div>
   </PageShell>
