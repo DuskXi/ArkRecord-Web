@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { listFeedbackRefs, submitFeedback } from './feedback'
+import { listFeedbackRefs, loadFeedbackReply, submitFeedback } from './feedback'
 
 function memoryStorage(): Storage {
   const data = new Map<string, string>()
@@ -46,5 +46,18 @@ describe('站内反馈（前端）', () => {
   it('本地存储损坏时返回空列表', () => {
     localStorage.setItem('arkrecord:feedback', '{oops')
     expect(listFeedbackRefs()).toEqual([])
+  })
+
+  it('查看回复：凭证放在请求头里，不放网址；查不到时返回 null', async () => {
+    const reply = { status: 'replied', reply: '好了', repliedAt: 1 }
+    const fetchMock = vi.fn().mockResolvedValueOnce(Response.json(reply)).mockResolvedValueOnce(new Response(null, { status: 404 })).mockRejectedValueOnce(new Error('x'))
+    vi.stubGlobal('fetch', fetchMock)
+    const ref = { id: 'FB-AAAAA-11111', token: 'secret' }
+    expect(await loadFeedbackReply(ref)).toEqual(reply)
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit]
+    expect(url).toBe('/api/feedback/FB-AAAAA-11111')
+    expect(init.headers).toMatchObject({ 'x-feedback-token': 'secret' })
+    expect(await loadFeedbackReply(ref)).toBeNull()
+    expect(await loadFeedbackReply(ref)).toBeNull()
   })
 })

@@ -1,0 +1,114 @@
+/**
+ * 端到端检查：npm run smoke。用虚拟的安全密钥，在本机跑 Worker（wrangler dev），走一遍登记、登录、看统计、回复反馈、退出。
+ * 不连接线上网站，不碰真的安全密钥。需要先在仓库根目录 npm ci。
+ */
+import { spawn } from 'node:child_process'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { app } from 'electron'
+import { openWindow, SITES } from './main.mjs'
+
+const REPO = path.join(path.dirname(fileURLToPath(import.meta.url)), '../..')
+const PORT = 8799
+const BASE = `http://127.0.0.1:${PORT}`
+const dir = mkdtempSync(path.join(tmpdir(), 'arkrecord-admin-'))
+app.setPath('userData', path.join(dir, 'profile'))
+SITES.production = BASE
+
+let server
+const results = []
+const check = (name, ok, detail = '') => {
+  results.push(ok)
+  console.log(`${ok ? '通过' : '失败'}  ${name}${ok ? '' : `  ${detail}`}`)
+}
+async function until(name, test, ms = 30_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => setTimeout(r, 150))) {
+    const value = await test().catch(() => null)
+    if (value) return value
+  }
+  throw new Error(`等不到：${name}`)
+}
+
+async function run() {
+  await app.whenReady()
+  const window = await openWindow({ show: false })
+  const js = (code) => window.webContents.executeJavaScript(code, true)
+  const dbg = window.webContents.debugger
+  dbg.attach('1.3')
+  await dbg.sendCommand('WebAuthn.enable')
+  const key = { protocol: 'ctap2', transport: 'usb', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true }
+  const { authenticatorId } = await dbg.sendCommand('WebAuthn.addVirtualAuthenticator', { options: key })
+
+  await js("document.getElementById('enroll').click()")
+  const passkeys = await until('登记', () => js("document.getElementById('passkey').value"))
+  check('登记出一把公钥', JSON.parse(passkeys)[0].publicKey.length > 80)
+
+  writeFileSync(
+    path.join(dir, 'wrangler.json'),
+    JSON.stringify({
+      name: 'arkrecord-admin-smoke',
+      main: path.join(REPO, 'worker/index.ts'),
+      compatibility_date: '2026-10-01',
+      durable_objects: { bindings: [['STATS', 'UsageStats'], ['FEEDBACK', 'FeedbackStore'], ['CLOUD', 'CloudVault']].map(([name, class_name]) => ({ name, class_name })) },
+      migrations: [{ tag: 'v1', new_sqlite_classes: ['UsageStats', 'FeedbackStore', 'CloudVault'] }],
+      vars: { ADMIN_PASSKEYS: passkeys },
+    }),
+  )
+  const wrangler = path.join(REPO, 'node_modules/wrangler/bin/wrangler.js')
+  server = spawn('node', [wrangler, 'dev', '-c', path.join(dir, 'wrangler.json'), '--port', String(PORT), '--ip', '127.0.0.1', '--persist-to', path.join(dir, 'state')], { cwd: REPO, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, WRANGLER_SEND_METRICS: 'false', CI: '1' } })
+  let log = ''
+  for (const s of [server.stdout, server.stderr]) s.on('data', (d) => (log += d))
+  await until('Worker 启动', async () => (await fetch(`${BASE}/api/health`)).ok, 60_000).catch((e) => {
+    throw new Error(`${e.message}\n${log.slice(-1500)}`)
+  })
+
+  const own = { 'content-type': 'application/json', 'x-arkrecord-client': '1', origin: BASE }
+  await fetch(`${BASE}/api/stats/ping`, { method: 'POST', headers: own, body: JSON.stringify({ first: true, newMonth: true, games: ['arknights'], newGames: ['arknights'] }) })
+  const text = '合成的反馈 <img src=x onerror=alert(1)>'
+  const mine = await (await fetch(`${BASE}/api/feedback`, { method: 'POST', headers: own, body: JSON.stringify({ category: 'bug', message: text }) })).json()
+
+  await js("document.getElementById('login').click()")
+  await until('登录', () => js("!document.getElementById('unlocked').hidden && document.querySelectorAll('.tiles .card').length > 0")).catch(async (e) => {
+    throw new Error(`${e.message} ${await js("document.getElementById('login-error').textContent")}`)
+  })
+  check('登录后看到统计', (await js("document.querySelector('.tiles b').textContent")) === '1')
+  check('显示剩余时间', /30 分钟/.test(await js("document.getElementById('timer').textContent")))
+  check('界面拿不到会话令牌', !(await js("window.admin.state('production').then(JSON.stringify)")).includes('token'))
+
+  await js("document.querySelector('[data-tab=feedback]').click()")
+  await until('反馈列表', () => js("document.querySelectorAll('article').length === 1"))
+  check('反馈按纯文本显示', (await js("document.querySelector('article .body').textContent")) === text && (await js("document.querySelectorAll('#content img').length")) === 0)
+  await js("{ const t = document.querySelector('article textarea'); t.value = '修好了'; t.dispatchEvent(new Event('input')); document.querySelector('article button').click() }")
+  await until('保存回复', () => js("document.querySelector('article [role=status]').textContent === '已保存'"))
+  const reply = await (await fetch(`${BASE}/api/feedback/${mine.id}`, { headers: { ...own, 'x-feedback-token': mine.token } })).json()
+  check('提交者看到回复', reply.status === 'replied' && reply.reply === '修好了', JSON.stringify(reply))
+  check('没登录读不到', (await fetch(`${BASE}/api/admin/feedback`)).status === 401)
+  check('界面不能直接访问网络', await js(`fetch('${BASE}/api/health').then(() => false, () => true)`))
+
+  await js("document.getElementById('logout').click()")
+  await until('退出', () => js("!document.getElementById('locked').hidden"))
+  check('退出后回到登录页', (await js("window.admin.call('production', 'GET', 'stats')")).status === 401)
+  await js("document.getElementById('login').click()")
+  check('可以再次登录', await until('再次登录', () => js("!document.getElementById('unlocked').hidden")))
+
+  // 换一把没有登记的密钥
+  await js("document.getElementById('logout').click()")
+  await until('退出', () => js("!document.getElementById('locked').hidden"))
+  await dbg.sendCommand('WebAuthn.removeVirtualAuthenticator', { authenticatorId })
+  await dbg.sendCommand('WebAuthn.addVirtualAuthenticator', { options: key })
+  await js("document.getElementById('enroll').click()")
+  await until('登记第二把', () => js(`document.getElementById('passkey').value !== ${JSON.stringify(passkeys)}`))
+  await js("document.getElementById('login').click()")
+  const error = await until('报错', () => js("document.getElementById('login-error').textContent"))
+  check('没有登记到网站的密钥登录不了', error.includes('不认这把密钥'), error)
+}
+
+setTimeout(() => finish(new Error('超过 2 分钟没有完成')), 120_000).unref()
+function finish(error) {
+  if (error) console.error(`失败  ${error.message}`)
+  server?.kill()
+  app.exit(error || results.includes(false) ? 1 : 0)
+}
+run().then(() => finish(), finish)
