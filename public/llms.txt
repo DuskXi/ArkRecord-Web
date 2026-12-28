@@ -35,7 +35,7 @@
 ## 隐私与安全
 
 - 寻访记录、统计结果、账号 token 都只保存在浏览器的 IndexedDB 中，网站没有用户系统，所有计算在本地完成。
-- 本站的 Cloudflare Worker 只为绕过浏览器跨域限制转发鹰角接口：token 放在请求体里，不记录、不存储。
+- 本站的 Cloudflare Worker 只为绕过浏览器跨域限制转发鹰角接口：token 放在请求体里，不记录、不存储；只留下同步次数和无法还原出 UID 的格子号，用来了解服务器负载、预估扩容和统计有多少账号在用。
 - 云同步默认是密码模式，服务器只保存密文；另有不推荐的无密码模式，说明写在网站上。
 - 安全说明：https://github.com/DuskXi/ArkRecord-Web/blob/master/SECURITY.md
 

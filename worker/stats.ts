@@ -13,6 +13,9 @@
  * 用户可以在网站的“关于”页关闭统计。
  */
 
+import { initOutsideSchema, MAX_WRITES, parseOutside, pruneOutside, readOutside, recordOutside } from './outside'
+import { churn, initSyncSchema, liveSync, parseChurn, parseSyncRecord, recordSync, rollSync } from './sync-stats'
+
 export const STATS_PREFIX = '/api/stats/'
 export const GAMES = ['arknights', 'endfield'] as const
 type GameName = (typeof GAMES)[number]
@@ -101,25 +104,62 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
   }
 }
 
-/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录 */
-export function readHistory(sql: SqlLike): Record<string, Record<string, number>> {
-  const out: Record<string, Record<string, number>> = {}
-  for (const r of sql.exec('SELECT scope, key, value FROM counters ORDER BY scope, key').toArray()) {
+/** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录；同步统计的格子（sync-stats.ts）不在里面。
+ * since：只要这一天以后的每日数字（总数和每月的照常返回）。管理工具自动刷新时用，免得反复读全部历史，超过免费额度 */
+export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<string, Record<string, number>> {
+  const out = liveSync(sql, cnDay(now))
+  const rows = since
+    ? ['all', 'sync-meta', 'month:', 'sync-month:', `day:${since}`, `sync-day:${since}`].flatMap((from) =>
+        sql.exec('SELECT scope, key, value FROM counters WHERE scope >= ? AND scope < ?', from, `${from.replace(/\d.*$/, '')}~`).toArray(),
+      )
+    : sql.exec('SELECT scope, key, value FROM counters').toArray()
+  for (const r of rows) {
     ;(out[String(r.scope)] ??= {})[String(r.key)] = Number(r.value)
   }
   return out
 }
 
+const HOUR = 3_600_000
+
 /**
- * 全站共用一个实例（idFromName('global')）。Durable Object 单线程执行，计数不会互相覆盖；
+ * 全站的统计共用一个实例（idFromName('global')）；外站借用记录用另一个（见 outside.ts），两边的数据不在一起。
+ * Durable Object 单线程执行，计数不会互相覆盖；
  * SQLite 在实例本地，单次上报只需几微秒。
  */
 export class UsageStats {
   private readonly sql: SqlLike
+  /** 今天写了几行外站借用记录；太多就不再写，免得用完免费额度 */
+  private outside = { day: '', writes: 0 }
+  private readonly storage: Pick<DurableObjectStorage, 'getAlarm' | 'setAlarm'>
 
   constructor(state: DurableObjectState) {
     this.sql = state.storage.sql as unknown as SqlLike
+    this.storage = state.storage
     initSchema(this.sql)
+    initSyncSchema(this.sql)
+    initOutsideSchema(this.sql)
+    // 闹钟平时由自己续。每次对象被唤醒（闲置后有人访问网站、部署新版本）时核对一次：
+    // 没有闹钟、早就该响却没响、或者定得太远，都重新定，所以断了也会自己接上
+    void state.blockConcurrencyWhile(async () => {
+      const at = await this.storage.getAlarm()
+      const wait = (at ?? 0) - Date.now()
+      if (at === null || wait < -HOUR || wait > 25 * HOUR) await this.setNextAlarm()
+    })
+  }
+
+  /** 每天北京时间 0:01 执行一次：整理同步统计。这次没做成，下一次会把漏掉的日子一起补上 */
+  async alarm(): Promise<void> {
+    // 先续上明天的，整理出错也不会断
+    await this.setNextAlarm()
+    rollSync(this.sql, cnDay(Date.now()))
+    pruneOutside(this.sql)
+    // 管理工具据此显示上次整理的时间，太久没有整理会报警
+    this.sql.exec("INSERT INTO counters (scope, key, value) VALUES ('sync-meta', 'rolled', ?) ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value", Date.now())
+  }
+
+  /** 下一个北京时间 0:01 */
+  private setNextAlarm(): Promise<void> {
+    return this.storage.setAlarm(Date.parse(`${cnDay(Date.now())}T00:00:00+08:00`) + 86_400_000 + 60_000)
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -130,8 +170,33 @@ export class UsageStats {
       recordPing(this.sql, ping)
       return new Response(null, { status: 204 })
     }
+    // 只由 proxy.ts 在转发之后调用
+    if (request.method === 'POST' && pathname === '/sync') {
+      const record = parseSyncRecord(await request.json().catch(() => null))
+      if (!record) return new Response(null, { status: 400 })
+      recordSync(this.sql, record, cnDay(Date.now()))
+      return new Response(null, { status: 204 })
+    }
+    if (pathname === '/outside') {
+      if (request.method === 'GET') return Response.json(readOutside(this.sql))
+      const hits = parseOutside(await request.json().catch(() => null))
+      if (!hits) return new Response(null, { status: 400 })
+      const day = cnDay(Date.now())
+      if (this.outside.day !== day) this.outside = { day, writes: 0 }
+      if (this.outside.writes < MAX_WRITES) recordOutside(this.sql, hits)
+      this.outside.writes += hits.length
+      return new Response(null, { status: 204 })
+    }
     // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内
-    if (request.method === 'GET' && pathname === '/history') return Response.json(readHistory(this.sql))
+    if (request.method === 'GET' && pathname === '/history') {
+      const since = new URL(request.url).searchParams.get('since') ?? ''
+      return /^(\d{4}-\d{2}-\d{2})?$/.test(since) ? Response.json(readHistory(this.sql, Date.now(), since)) : new Response(null, { status: 400 })
+    }
+    if (request.method === 'GET' && pathname === '/churn') {
+      const today = cnDay(Date.now())
+      const query = parseChurn(new URL(request.url).searchParams, today)
+      return query ? Response.json(churn(this.sql, today, query)) : new Response(null, { status: 400 })
+    }
     if (request.method === 'GET' && pathname === '/summary') return Response.json(readSummary(this.sql))
     return new Response(null, { status: 404 })
   }

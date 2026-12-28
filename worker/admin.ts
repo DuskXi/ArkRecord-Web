@@ -11,6 +11,8 @@
  * 接口能读到的只有计数器和反馈内容。云同步的数据是密文，这里不提供任何访问。
  */
 import { fromBase64url, toBase64url } from './base64url'
+import { OUTSIDE } from './outside'
+import { hasCellKey } from './sync-stats'
 
 export const ADMIN_PREFIX = '/api/admin/'
 export const ADMIN_RP_ID = 'kaltsit.dev'
@@ -208,6 +210,8 @@ export interface AdminEnv {
   /** 登记的安全密钥（公钥），见文件开头；另外还有 ADMIN_PASSKEYS_2 这样带后缀的。在 Cloudflare 后台设置，不进仓库 */
   ADMIN_PASSKEYS?: string
   STATS?: DurableObjectNamespace
+  /** 同步统计算格子号用的密钥（见 sync-stats.ts）。在 Cloudflare 后台设置，不进仓库 */
+  STATS_UID_SALT?: string
   FEEDBACK?: DurableObjectNamespace
 }
 
@@ -249,7 +253,17 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL, all
   if (!token || !(await gate('check', { token, passkeys })).ok) return fail(401, 'unauthorized')
 
   if (route === 'POST logout') return relay(await gate('logout', {}))
-  if (route === 'GET stats') return relay(await stub(env.STATS).fetch('https://internal/history'))
+  if (route === 'GET stats') {
+    const res = await stub(env.STATS).fetch(`https://internal/history${url.search}`)
+    if (!res.ok) return relay(res)
+    // 管理工具据此提醒还没有设置密钥；只说有没有，不返回密钥
+    const scopes: Record<string, Record<string, number>> = await res.json()
+    scopes['sync-meta'] = { ...scopes['sync-meta'], keyed: hasCellKey(env.STATS_UID_SALT) ? 1 : 0 }
+    return Response.json(scopes, { headers: NO_STORE })
+  }
+  // 统计口径（一期几天、从哪天切、连续几期没来算流失）由查询参数给出，在存储里算好再返回
+  if (route === 'GET churn') return relay(await stub(env.STATS).fetch(`https://internal/churn${url.search}`))
+  if (route === 'GET outside') return relay(await stub(env.STATS, OUTSIDE).fetch('https://internal/outside'))
   if (route === 'GET feedback') return relay(await stub(feedback).fetch('https://internal/list'))
   if (route === 'POST feedback') return relay(await stub(feedback).fetch('https://internal/reply', { method: 'POST', body: JSON.stringify(body) }))
   return fail(404, 'not_found')

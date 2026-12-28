@@ -37,7 +37,7 @@ async function login() {
       rpId: RP_ID,
       userVerification: 'required',
       timeout: 110_000,
-      allowCredentials: keys.map((id) => ({ type: 'public-key', id: fromB64(id), transports: ['usb', 'nfc'] })),
+      allowCredentials: keys.map(({ id }) => ({ type: 'public-key', id: fromB64(id), transports: ['usb', 'nfc'] })),
     },
   })
   const r = credential.response
@@ -47,6 +47,9 @@ async function login() {
     authenticatorData: toB64(r.authenticatorData),
     signature: toB64(r.signature),
   })
+  if (res.status === 401 && keys.some((k) => k.id === credential.id)) {
+    throw new Error(`密钥本身没有问题（编号 ${credential.id.slice(0, 8)}…），但网站上的 ADMIN_PASSKEYS 不是它的登记内容。请展开下面的“登记密钥”，复制登记内容，重新填到这个网站。`)
+  }
   if (res.status !== 200) throw new Error(LOGIN_ERRORS[res.status] ?? `HTTP ${res.status}`)
 }
 
@@ -63,10 +66,23 @@ async function enroll() {
     },
   })
   const entry = { id: credential.id, publicKey: toB64(credential.response.getPublicKey()), name: `安全密钥 ${new Date().toLocaleDateString('zh-CN')}` }
-  const text = JSON.stringify([entry])
-  await admin.enrolled(entry.id, text)
-  $('passkey').value = text
-  $('enrolled').hidden = false
+  await admin.enrolled(entry)
+  await showKeys()
+  $('copied').textContent = '已登记，登记内容已经复制到剪贴板。'
+}
+
+async function showKeys() {
+  const { keys } = await admin.state(site())
+  $('enrolled').hidden = !keys.length
+  $('keys').replaceChildren(
+    ...keys.map((k) => {
+      const copy = el('button', { textContent: '复制登记内容', disabled: !k.publicKey })
+      copy.addEventListener('click', async () => {
+        if (await admin.copyKey(k.id)) $('copied').textContent = `已复制，编号 ${k.id.slice(0, 8)}…`
+      })
+      return el('li', { className: 'row' }, el('code', { textContent: `${k.id.slice(0, 8)}…` }), el('span', { textContent: k.publicKey ? k.name : '旧版登记的，没有存下登记内容，请重新登记一次' }), copy)
+    }),
+  )
 }
 
 async function guarded(button, action) {
@@ -131,7 +147,8 @@ function chart(rows, label) {
     return node
   }
   const max = Math.max(1, ...rows.map((r) => r.a + (r.b ?? 0)))
-  const step = W / Math.max(rows.length, 1)
+  // 天数少时柱子也不超过 1/30 宽，靠左排
+  const step = W / Math.max(rows.length, 30)
   const scale = (H - top - 18) / max
   rows.forEach((r, i) => {
     let y = H - 18
@@ -146,10 +163,9 @@ function chart(rows, label) {
     }
   })
   add('text', { x: 0, y: 11 }, `最高 ${max}`)
-  if (rows.length) {
-    add('text', { x: 0, y: H - 3 }, rows[0].day)
-    add('text', { x: W, y: H - 3, 'text-anchor': 'end' }, rows.at(-1).day)
-  }
+  if (rows.length) add('text', { x: 0, y: H - 3 }, rows[0].day)
+  // 太少时两个日期会叠在一起
+  if (rows.length >= 6) add('text', { x: rows.length * step, y: H - 3, 'text-anchor': 'end' }, rows.at(-1).day)
   return svg
 }
 
@@ -195,6 +211,82 @@ function stats(scopes) {
     card('按月', table(['月份', '活跃', '新增'], pick('month:').toReversed().map((m) => [m, scopes[`month:${m}`].active ?? 0, sum(rows.filter((r) => r.day.startsWith(m)), 'a')]))),
     card('按天', table(['日期', '活跃', '新增', '回访', '明日方舟', '终末地'], rows.toReversed().map((r) => [r.day, r.active, r.a, r.b, r.ak, r.ef]))),
     note('按浏览器计数，只包括同意了统计的用户。服务器只存总数，所以看不到某个人什么时候来过、有没有流失。'),
+  ]
+}
+
+/** 统计口径：一期几天、从哪天切、连续几期没来算流失。改了马上重新算，服务器上的数据不变 */
+const standard = { length: 14, missed: 2, end: '' }
+const churnBody = el('div')
+const churnCard = card('按期统计和流失', churnControls(), churnBody)
+
+function churnControls() {
+  const option = (key, label, values, unit) => {
+    const select = el('select', { ariaLabel: label }, ...values.map((v) => el('option', { value: v, textContent: `${v} ${unit}`, selected: v === standard[key] })))
+    select.addEventListener('change', () => {
+      standard[key] = Number(select.value)
+      void load('churn')
+    })
+    return el('label', {}, `${label} `, select)
+  }
+  const end = el('input', { type: 'date', ariaLabel: '从哪天切' })
+  end.addEventListener('change', () => {
+    standard.end = end.value
+    void load('churn')
+  })
+  return el('div', { className: 'row' }, option('length', '一期', [1, 7, 14, 21, 28], '天'), option('missed', '连续', [1, 2, 3], '期没来算流失'), el('label', {}, '从这天往前切 ', end), note('留空是到昨天为止；填新卡池开放的日子，就能对齐卡池。'))
+}
+
+const goneText = (r) => (r.gone === undefined ? '—' : `${r.gone}（${Math.round((r.gone / Math.max(r.accounts, 1)) * 100)}%）`)
+const dayBefore = (day) => new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10)
+
+function renderChurn(data) {
+  const list = (title, rows) =>
+    rows.length
+      ? [el('h2', { textContent: title }), table(['日期', '账号', '同步次数', '用过 1 天', '2–5 天', '6 天以上', '新来的', '之后流失'], rows.map((r) => [`${r.from} – ${dayBefore(r.to)}`, r.accounts, r.times, r.days1, r.days2, r.days6, r.fresh ?? '—', goneText(r)]))]
+      : [note(`${title}：还没有完整的一期。`)]
+  churnBody.replaceChildren(...list('明日方舟', data.arknights ?? []), ...list('终末地', data.endfield ?? []), note('“新来的”是前一期没来过的；“之后流失”是后面连续几期都没再来的，要等那几期过完才知道，所以显示“—”。'))
+}
+
+/** 同步统计（worker/sync-stats.ts）：和统计页是同一次请求拿到的数据 */
+function sync(scopes) {
+  const pick = (prefix) => Object.keys(scopes).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)).toSorted()
+  const get = (scope, key) => scopes[scope]?.[key] ?? 0
+  const days = eachDay(pick('sync-day:')).map((day) => {
+    const n = (key) => get(`sync-day:${day}`, key)
+    const steps = ['login', 'verify', 'sync:arknights', 'sync:endfield']
+    const all = (outcome) => steps.reduce((t, s) => t + n(`${s}:${outcome}`), 0)
+    const [ak, ef] = [n('accounts:arknights'), n('accounts:endfield')]
+    const [akTimes, efTimes] = [n('sync:arknights:ok'), n('sync:endfield:ok')]
+    return { day, a: ak, b: ef, tip: `方舟 ${ak} 个账号，终末地 ${ef} 个`, ak, ef, akTimes, efTimes, ok: all('ok'), expired: all('expired'), error: all('error') }
+  })
+  const today = days.at(-1)
+  if (!today) return [note('还没有数据：这个网站还没有部署同步统计，或者部署之后还没有人同步。')]
+  const rate = today.ok + today.error ? `${((today.ok / (today.ok + today.error)) * 100).toFixed(1)}%` : '—'
+  // 次数直接由每天的相加，和密钥、账号都无关；没有设置密钥的日子也有
+  const total = (key, prefix = '') => days.filter((d) => d.day.startsWith(prefix)).reduce((n, d) => n + d[key], 0)
+  const months = [...new Set(days.map((d) => d.day.slice(0, 7)))].toReversed().map((m) => [m, get(`sync-month:${m}`, 'accounts:arknights'), total('akTimes', m), get(`sync-month:${m}`, 'accounts:endfield'), total('efTimes', m)])
+  // 整理每天 0:01 由服务器的闹钟执行；26 小时没有执行就是出问题了
+  const rolled = get('sync-meta', 'rolled')
+  const late = rolled && Date.now() - rolled > 26 * 3_600_000
+  const health = el('p', { className: late ? 'error' : 'muted', textContent: rolled ? `上次每日整理：${time(rolled)}${late ? '。超过一天没有整理，每日闹钟可能停了；格子不会丢，恢复后会补算' : ''}` : '还没有执行过每日整理（每天 0:01）' })
+  // 旧版服务器没有 keyed，不提醒
+  const unkeyed = scopes['sync-meta']?.keyed === 0
+  return [
+    ...(unkeyed ? [el('p', { className: 'error', textContent: '还没有设置密钥 STATS_UID_SALT，现在只统计次数，账号数是 0。设置方法见 docs/rewrite/README.md 的“同步统计的 Worker Secret”。' })] : []),
+    health,
+    tiles([
+      ['今天的账号（方舟）', today.ak],
+      ['今天的账号（终末地）', today.ef],
+      ['今天成功同步次数', today.akTimes + today.efTimes],
+      ['累计成功同步次数', total('akTimes') + total('efTimes')],
+      ['今天登录过期', today.expired],
+      ['今天接口成功率', rate],
+    ]),
+    card('每天的账号数：深色是方舟，浅色是终末地', chart(days, '每天同步的账号数')),
+    churnCard,
+    card('每月：去重的账号、成功同步次数', table(['月份', '方舟账号', '方舟同步', '终末地账号', '终末地同步'], months)),
+    card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '接口成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
+    note('账号数几乎精确：偶尔有两个账号落在同一格，按比例换算后，1000 个账号误差约 ±3。同步次数不是估算的，同一个账号同步几次就算几次，和密钥无关。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。桌面版直接连接鹰角，不在里面。'),
   ]
 }
 
@@ -250,27 +342,94 @@ function feedback(list) {
   return list.length ? list.map((f) => cards.get(f.id).card) : [note('还没有反馈。')]
 }
 
-function cloudflare(r) {
-  const days = r.days ?? []
-  const rows = (key) => days.map((d) => ({ day: d.day, a: d[key], tip: `${d[key]} 次` }))
+const REASON = { preflight: '预检被拒', cross_origin: '跨域被拒', missing_client_header: '缺少本站标记' }
+
+/** 外站借用记录（worker/outside.ts）：全是已经被拒绝的请求，和本站用户无关 */
+function outside(list) {
+  const about = note('其他网站或脚本想用本站接口、已经被拒绝的请求，没有转发给鹰角，也不算进“同步”页。大约 20 秒写一次，次数略有出入。“预检”是浏览器跨域前的试探。假装成本站页面的脚本认不出来，不在里面。保留 180 天。')
+  if (!list.length) return [note('还没有外站借用的记录。'), about]
+  const total = (rows) => rows.reduce((n, r) => n + r.hits, 0)
+  const byDay = eachDay([...new Set(list.map((r) => r.day))].toSorted()).map((day) => {
+    const a = total(list.filter((r) => r.day === day))
+    return { day, a, tip: `${a} 次` }
+  })
+  const source = (r) => r.source || `没有来源${r.network ? `（${r.network}）` : ''}`
+  const sources = [...Map.groupBy(list, source)].map(([name, rows]) => [name, total(rows), new Set(rows.map((r) => r.day)).size, [...new Set(rows.map((r) => r.client))].join('、'), time(Math.max(...rows.map((r) => r.last)))]).toSorted((a, b) => b[1] - a[1])
   return [
-    ...(r.error ? [note(r.error)] : []),
-    tiles([['云同步存档', r.vaults ?? '…'], ['今天登录', days.at(-1)?.login ?? '…'], ['今天云同步请求', days.at(-1)?.cloud ?? '…']]),
-    ...(days.length
-      ? [
-          card('登录（鹰角登录转发）', chart(rows('login'), '每天的登录转发次数')),
-          card('云同步请求', chart(rows('cloud'), '每天的云同步请求次数')),
-          card('每天', table(['日期', '登录', '鹰角转发', '云同步', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, d.login, d.hg, d.cloud, d.ping, d.feedback]))),
-        ]
-      : []),
-    note('只看正式站，和右上角选哪个站无关。云同步存档按游戏账号算，一个人可能有两个。请求数由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
+    tiles([
+      ['今天被拒绝', byDay.at(-1).a],
+      ['近 7 天', byDay.slice(-7).reduce((n, d) => n + d.a, 0)],
+      ['来源数', sources.length],
+    ]),
+    card('每天被拒绝的次数', chart(byDay, '每天被拒绝的外站请求')),
+    card('按来源', table(['来源', '次数', '出现天数', '工具', '最近一次'], sources)),
+    card('明细', table(['日期', '来源', '接口', '原因', '工具', '次数', '最近一次'], list.map((r) => [r.day, source(r), r.api, REASON[r.reason] ?? r.reason, r.client, r.hits, time(r.last)]))),
+    about,
   ]
 }
 
-// ───────────── 加载：登录后三页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
+/** 免费版每天的额度，按整个 Cloudflare 账户算，UTC 零点（北京时间 8:00）重置 */
+const LIMITS = [
+  ['workers', 'Worker 请求', 100_000],
+  ['objects', '存储对象请求', 100_000],
+  ['rowsRead', '存储读取行数', 5_000_000],
+  ['rowsWritten', '存储写入行数', 100_000],
+]
+const OURS = { arkrecord: '正式站', 'arkrecord-next': '测试站' }
 
-const VIEWS = { stats, feedback, cloudflare }
-const REFRESH_MS = 20_000
+function quota(q) {
+  if (!q) return []
+  const percent = (n, limit) => `${((n / limit) * 100).toFixed(1)}%`
+  const rows = LIMITS.map(([key, label, limit]) => {
+    const used = q[key].total ?? 0
+    const line = el('p', { className: used / limit > 0.7 ? 'error' : '', textContent: `${label}：${used.toLocaleString()} / ${limit.toLocaleString()}（${percent(used, limit)}）${used / limit > 0.7 ? '，快用完了' : ''}` })
+    return line
+  })
+  const names = [...new Set([...Object.keys(OURS), ...Object.keys(q.workers.by).toSorted((a, b) => q.workers.by[b] - q.workers.by[a])])]
+  const cell = (part, name) => `${(part.by[name] ?? 0).toLocaleString()}`
+  return [
+    card(
+      '今天的免费额度：整个账户共用',
+      ...rows,
+      table(['Worker', 'Worker 请求', '占账户额度', '存储对象请求'], names.map((n) => [OURS[n] ? `${OURS[n]}（${n}）` : n === '__unknown__' ? '（Cloudflare 没有标明）' : n, cell(q.workers, n), percent(q.workers.by[n] ?? 0, LIMITS[0][2]), cell(q.objects, n)])),
+      note('Cloudflare 的免费额度按账户算，不按网站算：你其他 Worker 用掉的也从里面扣，任何一个用完，本站也会受影响。每天北京时间 8:00 重置。数字是抽样估算的，有几分钟延迟；超过 70% 变红。'),
+    ),
+  ]
+}
+
+function cloudflare(r) {
+  const days = r.days ?? []
+  const used = r.activeByDay ?? {}
+  const logins = days.map((d) => ({ day: d.day, a: d.login, tip: `${d.login} 次` }))
+  const synced = days.map((d) => ({ day: d.day, a: used[d.day] ?? 0, tip: `${used[d.day] ?? '没有数据'} 个存档，请求 ${d.cloud} 次` }))
+  return [
+    ...(r.error ? [note(r.error)] : []),
+    ...quota(r.quota),
+    tiles([
+      ['云同步存档（全部）', r.vaults ?? '…'],
+      ['近 28 天同步过', r.vaults28 ?? '…'],
+      ['近 7 天同步过', r.vaults7 ?? '…'],
+      ['今天同步过', used[days.at(-1)?.day] ?? '…'],
+      ['今天登录次数', days.at(-1)?.login ?? '…'],
+    ]),
+    ...(days.length
+      ? [
+          card('每天同步过的存档数（同一个存档一天算一次）', chart(synced, '每天同步过的存档数')),
+          card('每天登录次数（鹰角登录转发）', chart(logins, '每天的登录转发次数')),
+          card('每天', table(['日期', '同步过的存档', '云同步请求', '登录', '鹰角转发', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, used[d.day] ?? '—', d.cloud, d.login, d.hg, d.ping, d.feedback]))),
+        ]
+      : []),
+    note('除了免费额度，其余只看正式站，和右上角选哪个站无关。“同步过”已经按存档去重，一天同步几次都只算一个。存档按游戏账号算，方舟和终末地都开通的人占两个，所以实际人数在存档数的一半到全部之间。“请求”和“登录”是次数，不是人数，由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
+  ]
+}
+
+// ───────────── 加载：登录后几页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
+
+const VIEWS = { stats, sync, feedback, cloudflare, outside }
+/** 同步页的数据就在统计接口里，不单独请求 */
+const SOURCE = { sync: 'stats' }
+const sourceOf = (name) => SOURCE[name] ?? name
+const REFRESH_MS = 30_000
 /** 每一页的数据、错误、是否正在读、上次更新时间 */
 let pages = {}
 /** 换网站、退出登录后加一：之前发出的请求回来时丢掉 */
@@ -278,7 +437,7 @@ let round = 0
 
 function reset() {
   round++
-  pages = { stats: {}, feedback: {}, cloudflare: {} }
+  pages = { stats: {}, churn: {}, feedback: {}, cloudflare: {}, outside: {} }
   cards.clear()
   $('content').replaceChildren()
   $('message').textContent = ''
@@ -286,10 +445,11 @@ function reset() {
 
 function start() {
   render()
-  for (const name of Object.keys(VIEWS)) void load(name)
+  for (const name of Object.keys(pages)) void load(name)
 }
 
-async function load(name) {
+async function load(view) {
+  const name = sourceOf(view)
   const page = pages[name]
   if (page.loading) return
   const mine = round
@@ -298,7 +458,19 @@ async function load(name) {
   try {
     // 流量的数据由 onCloudflare 一批批送来
     if (name === 'cloudflare') await admin.cloudflare()
-    else update(name, mine, await call('GET', name))
+    else if (name === 'churn') {
+      const query = JSON.stringify(standard)
+      const data = await call('GET', `churn?length=${standard.length}&missed=${standard.missed}${standard.end ? `&end=${standard.end}` : ''}`)
+      if (mine === round) renderChurn(data)
+      // 读的过程中又改了口径：再读一次
+      if (query !== JSON.stringify(standard)) setTimeout(() => void load('churn'))
+    }
+    else if (name === 'stats' && page.data) {
+      // 过完的日子不会再变：以后只取昨天和今天的，合并进已有的
+      const since = new Date(Date.now() + 8 * 3_600_000 - 86_400_000).toISOString().slice(0, 10)
+      const recent = await call('GET', `stats?since=${since}`)
+      update(name, mine, { ...page.data, ...recent })
+    } else update(name, mine, await call('GET', name))
     page.error = ''
   } catch (error) {
     page.error = error.message
@@ -313,7 +485,7 @@ function update(name, mine, data) {
   const version = JSON.stringify(data)
   if (version === pages[name].version) return
   Object.assign(pages[name], { data, version })
-  if (name === tab) render()
+  if (name === sourceOf(tab)) render()
 }
 
 admin.onCloudflare((part) => {
@@ -324,7 +496,7 @@ admin.onCloudflare((part) => {
 
 function render() {
   for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', String(b.dataset.tab === tab))
-  const { data } = pages[tab]
+  const { data } = pages[sourceOf(tab)]
   // 重画时保留表格滚动到的位置
   const scroll = [...document.querySelectorAll('.scroll')].map((n) => n.scrollTop)
   const nodes = data ? VIEWS[tab](data) : []
@@ -337,7 +509,7 @@ function render() {
 }
 
 function showStatus() {
-  const page = pages[tab]
+  const page = pages[sourceOf(tab)]
   $('message').textContent = page.error || (page.loading ? (page.data ? '正在更新…' : '正在读取…') : page.at ? `${new Date(page.at).toLocaleTimeString('zh-CN', { hour12: false })} 更新，每 ${REFRESH_MS / 1000} 秒自动刷新` : '')
   $('message').className = page.error ? 'error' : 'muted'
 }
@@ -350,6 +522,7 @@ setInterval(() => {
 $('login').addEventListener('click', async () => {
   if (await guarded($('login'), login)) await refreshState()
 })
+void showKeys()
 $('enroll').addEventListener('click', () => void guarded($('enroll'), enroll))
 $('logout').addEventListener('click', async () => {
   await admin.logout(site())
@@ -362,6 +535,7 @@ for (const b of document.querySelectorAll('[data-tab]')) {
     tab = b.dataset.tab
     render()
     void load(tab)
+    if (tab === 'sync') void load('churn')
   })
 }
 await refreshState()

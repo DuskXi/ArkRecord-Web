@@ -150,7 +150,7 @@ describe('安全密钥登录', () => {
 const namespace = (make: (state: DurableObjectState) => { fetch(r: Request): Promise<Response> }) => {
   const instances = new Map<string, { fetch(r: Request): Promise<Response> }>()
   const get = (name: string) => {
-    if (!instances.has(name)) instances.set(name, make({ storage: { sql: memorySql() } } as unknown as DurableObjectState))
+    if (!instances.has(name)) instances.set(name, make({ storage: { sql: memorySql(), getAlarm: async () => Date.now() }, blockConcurrencyWhile: (run: () => Promise<unknown>) => run() } as unknown as DurableObjectState))
     return { fetch: (u: string, i?: RequestInit) => instances.get(name)!.fetch(new Request(u, i)) }
   }
   return { idFromName: (name: string) => name, get } as unknown as DurableObjectNamespace
@@ -199,7 +199,7 @@ describe('管理接口', () => {
 
   it('没登录时什么都读不到，超过频率时拒绝', async () => {
     const { call } = await setup()
-    for (const [m, p] of [['GET', 'stats'], ['GET', 'feedback'], ['POST', 'feedback'], ['POST', 'logout'], ['GET', 'x']] as const) {
+    for (const [m, p] of [['GET', 'stats'], ['GET', 'churn?length=14&missed=2'], ['GET', 'outside'], ['GET', 'feedback'], ['POST', 'feedback'], ['POST', 'logout'], ['GET', 'x']] as const) {
       expect((await call(m, p, m === 'POST' ? {} : undefined)).status, p).toBe(401)
       expect((await call(m, p, m === 'POST' ? {} : undefined, 'A'.repeat(43))).status, p).toBe(401)
     }
@@ -213,7 +213,14 @@ describe('管理接口', () => {
     await stub(env.FEEDBACK!).fetch('https://f/submit', { method: 'POST', body: JSON.stringify({ id: 'FB-AAAAA-BBBBB', tokenHash, category: 'bug', message: '有问题啊', contact: 'qq' }) })
     const token = await enter()
 
-    expect(await (await call('GET', 'stats', undefined, token)).json()).toMatchObject({ all: { users: 1, 'users:endfield': 1 } })
+    expect(await (await call('GET', 'stats', undefined, token)).json()).toMatchObject({ all: { users: 1, 'users:endfield': 1 }, 'sync-meta': { keyed: 0 } })
+    Object.assign(env, { STATS_UID_SALT: 'synthetic-test-key-0123456789abcdef' })
+    const keyed = await (await call('GET', 'stats', undefined, token)).text()
+    expect(JSON.parse(keyed)).toMatchObject({ 'sync-meta': { keyed: 1 } })
+    expect(keyed).not.toContain('synthetic')
+    expect(await (await call('GET', 'churn?length=14&missed=2', undefined, token)).json()).toEqual({ arknights: [], endfield: [] })
+    expect((await call('GET', 'churn?length=60&missed=9', undefined, token)).status).toBe(400)
+    expect(await (await call('GET', 'outside', undefined, token)).json()).toEqual([])
     const res = await call('GET', 'feedback', undefined, token)
     expect(res.headers.get('cache-control')).toBe('no-store')
     const text = await res.text()

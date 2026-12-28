@@ -191,7 +191,7 @@ async function confirm() {
           color="neutral"
           variant="subtle"
           icon="i-lucide-shield-check"
-          description="token 只在你的浏览器和鹰角服务器之间使用。本站的转发服务只为绕过浏览器的跨域限制，不记录、不保存任何内容。请勿把 token 发给他人。"
+          description="token 只在你的浏览器和鹰角服务器之间使用。本站的转发服务只为绕过浏览器的跨域限制，不保存 token 和寻访记录。请勿把 token 发给他人。"
         />
       </div>
 

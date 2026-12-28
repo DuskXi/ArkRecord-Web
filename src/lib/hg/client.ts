@@ -8,6 +8,8 @@
  * token 不出现在网址和请求头里（见 worker/proxy.ts 的 ProxyEnvelope）。
  */
 
+import type { Game } from '../types'
+
 export type Upstream = 'as' | 'binding' | 'ak' | 'u8' | 'ef'
 
 export type HgErrorKind =
@@ -39,6 +41,8 @@ export interface HgRequest {
   body?: Record<string, unknown>
   roleToken?: string
   akCookie?: string
+  /** 正在同步哪个游戏：只用于本站的同步统计（worker/sync-stats.ts），不发给鹰角 */
+  game?: Game
 }
 
 export interface HgResponse<T> {
@@ -81,6 +85,7 @@ export async function hg<T>(upstream: Upstream, path: string, request: HgRequest
     ...(request.body === undefined ? {} : { body: request.body }),
     ...(request.roleToken ? { roleToken: request.roleToken } : {}),
     ...(request.akCookie ? { akCookie: request.akCookie } : {}),
+    ...(request.game ? { game: request.game } : {}),
   })
 
   for (let attempt = 0; ; attempt++) {

@@ -3,7 +3,8 @@ import { useAppStore } from '@/stores/app'
 
 /**
  * 统计同意（Cookie 同意，见 src/lib/consent.ts）：欢迎窗口和旧数据迁移结束后显示在底部。
- * 用户做出选择之前不启用任何统计；“仅必要”只保留网站功能本身需要的本地存储。
+ * 用户做出选择之前不启用这里的两项统计；“仅必要”只保留网站功能本身需要的本地存储。
+ * 同步统计（worker/sync-stats.ts）和选择无关，在最后单独说明。
  */
 const app = useAppStore()
 </script>
@@ -35,6 +36,9 @@ const app = useAppStore()
           <ULink to="/about#usage" class="text-primary">详细说明</ULink>
         </li>
       </ul>
+      <p class="mt-2 text-xs leading-relaxed text-muted">
+        另外，无论怎么选，从鹰角同步时服务器都会计一次数，主要用于了解服务器负载、提前扩容；UID 只用来去重、不保存。这不影响你浏览器里的任何内容，也不会多发请求。
+      </p>
       <div class="mt-3 flex flex-wrap justify-end gap-2">
         <UButton label="仅必要" color="neutral" variant="outline" size="sm" @click="app.setConsent('essential')" />
         <UButton label="全部接受" size="sm" @click="app.setConsent('all')" />
