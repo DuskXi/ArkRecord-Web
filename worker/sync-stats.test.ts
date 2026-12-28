@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from './index'
 import type { Env } from './proxy'
 import { initSchema, readHistory, type SqlLike, UsageStats } from './stats'
-import { CELLS, cellOf, churn, estimate, initSyncSchema, outcomeOf, parseChurn, parseSyncRecord, recordSync, rollSync, type SyncGame } from './sync-stats'
+import { CELLS, cellOf, churn, estimate, initSyncSchema, outcomeOf, parseChurn, parseSyncRecord, recordSync, rollSync, type SyncGame, unpack, weekStart } from './sync-stats'
 
 function memorySql(): SqlLike {
   const db = new DatabaseSync(':memory:')
@@ -133,6 +133,62 @@ describe('存储', () => {
     expect(read(sql, today)).toEqual(history)
   })
 
+  it('周桶从星期一开始，不跨月', () => {
+    // 2027-01-04 是星期一；2027-02-01 也是星期一；2027-03-01 是星期一；2027-04-01 是星期四
+    expect(['2027-01-01', '2027-01-03', '2027-01-04', '2027-01-10', '2027-03-31', '2027-04-01', '2027-04-05'].map(weekStart)).toEqual([
+      '2027-01-01', '2027-01-01', '2027-01-04', '2027-01-04', '2027-03-29', '2027-04-01', '2027-04-05',
+    ])
+  })
+
+  it('逐级降级：天 13 周、周到半年、月到一年半、年永久；每格的天数和次数一直不变，每天只在一处', () => {
+    const sql = setup()
+    const total = { days: new Map<number, number>(), times: new Map<number, number>() }
+    const LAST = 1100
+    for (let n = 0; n <= LAST; n++) {
+      // 每天零点先整理，再记当天的
+      rollSync(sql, day(n))
+      for (const [cell, times] of [[n % 7, 1], [100 + (n % 5), 3], [n % CELLS, 1]] as const) {
+        for (let i = 0; i < times; i++) hit(sql, cell, day(n))
+      }
+      for (const cell of new Set([n % 7, 100 + (n % 5), n % CELLS])) total.days.set(cell, (total.days.get(cell) ?? 0) + 1)
+      for (const [cell, times] of [[n % 7, 1], [100 + (n % 5), 3], [n % CELLS, 1]] as const) total.times.set(cell, (total.times.get(cell) ?? 0) + times)
+    }
+    const buckets = rows(sql, 'sync_bucket') as { tier: string; start: string; days: string; times: string }[]
+    const starts = (tier: string) => buckets.filter((b) => b.tier === tier).map((b) => b.start).toSorted()
+    const today = day(LAST)
+    const age = (start: string) => (Date.parse(today) - Date.parse(start)) / 86_400_000
+    expect(rows(sql, 'sync_grid')).toHaveLength(92)
+    expect(age(starts('week')[0]!)).toBeLessThanOrEqual(182)
+    expect(age(starts('month')[0]!)).toBeLessThanOrEqual(18 * 31 + 31)
+    expect(age(starts('month')[0]!)).toBeGreaterThan(500)
+    expect(starts('year')).toEqual(['2026-01-01', '2027-01-01', '2028-01-01'])
+    // 三年下来总共也没有几行
+    expect(buckets.length).toBeLessThan(45)
+
+    const sum = (key: 'days' | 'times') => {
+      const out = Array.from({ length: CELLS }, () => 0)
+      for (const b of buckets) unpack(b[key]).forEach((v, i) => (out[i]! += v))
+      for (const g of rows(sql, 'sync_grid')) [...String(g.cells)].forEach((c, i) => (out[i]! += key === 'days' ? Number(c !== '0') : Number(c)))
+      return out
+    }
+    for (const key of ['days', 'times'] as const) expect(sum(key)).toEqual(Array.from({ length: CELLS }, (_, i) => total[key].get(i) ?? 0))
+    // 再整理一次不会重复合并
+    rollSync(sql, today)
+    expect(rows(sql, 'sync_bucket')).toEqual(buckets)
+  })
+
+  it('闹钟停了很久，恢复后一次补齐，结果和每天都整理一样', () => {
+    const [daily, late] = [setup(), setup()]
+    for (let n = 0; n < 700; n += 3) {
+      hit(daily, n % CELLS, day(n))
+      hit(late, n % CELLS, day(n))
+      rollSync(daily, day(n + 1))
+    }
+    for (const sql of [daily, late]) rollSync(sql, day(700))
+    const all = (sql: SqlLike) => ['sync_grid', 'sync_bucket'].map((t) => rows(sql, t).map((r) => JSON.stringify(r)).toSorted())
+    expect(all(late)).toEqual(all(daily))
+  })
+
   it('同一份数据，换个口径就能重新算流失', () => {
     const sql = setup()
     const range = (from: number, to: number, n: number) => {
@@ -184,7 +240,7 @@ describe('存储', () => {
     }
     // 多余的字段（比如 UID）不会带进去
     expect(parseSyncRecord({ step: 'verify', outcome: 'ok', game: 'arknights', cell: 1, uid: '1' })).toEqual({ step: 'verify', outcome: 'ok', game: 'arknights', cell: 1 })
-    expect(readFileSync('worker/sync-stats.ts', 'utf8').match(/CREATE TABLE[^)]*\)/g)).toHaveLength(1)
+    expect(readFileSync('worker/sync-stats.ts', 'utf8').match(/CREATE TABLE[^)]*\)/g)).toHaveLength(2)
   })
 })
 
@@ -235,7 +291,7 @@ describe('接在转发后面', () => {
     expect(bodies.map((b) => JSON.parse(b) as unknown)).toEqual([{ step: 'verify', outcome: 'ok', game: 'endfield', cell: await cellOf('endfield', UID) }])
     for (const secret of [UID, 'SECRET']) {
       expect(bodies.join()).not.toContain(secret)
-      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_grid')])).not.toContain(secret)
+      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_grid'), ...rows(sql, 'sync_bucket')])).not.toContain(secret)
     }
     // 游戏名不发给鹰角
     expect(upstream.mock.calls[0]![1].body).toBe(JSON.stringify(body))

@@ -7,7 +7,8 @@
  *      几亿个可能的 UID 落在 512 个格子里，每格对应上百万个，没有任何办法（包括我们自己）从格子号算回 UID；
  *   2. 每格每天只记一个次数，不记时间、IP、token；两个游戏分开记，不关联。
  *      就算有人把某一格和某个人对上，能知道的也只是这个人哪天用过本站、同步了几次；
- *   3. 格子保留 KEEP_DAYS 天，之后只剩每天、每月的账号数；
+ *   3. 越旧越粗：每天的格子留 13 周，之后并成周桶（到半年）、月桶（到一年半）、年桶（一直保留），
+ *      桶里每格只有“活跃几天、同步几次”，看不出是哪几天；
  *   4. 任何接口都只返回算好的数字，不返回格子。
  * 不同的账号会落在同一格，所以按空格的比例换算（linear counting）：512 格时 120 个账号的误差约 ±4，300 个约 ±10。
  *
@@ -18,8 +19,12 @@ import { type SqlLike } from './stats'
 export const SYNC_GAMES = ['arknights', 'endfield'] as const
 export type SyncGame = (typeof SYNC_GAMES)[number]
 export const CELLS = 512
-/** 格子保留多久：13 周。鹰角的记录只能查 90 天，更久没来的账号，记录中间会断档 */
+/** 每天的格子保留多久：13 周 */
 export const KEEP_DAYS = 91
+/** 周桶到多旧为止，之后并进月桶 */
+const WEEK_DAYS = 182
+/** 月桶到多旧为止，之后并进年桶 */
+const MONTHS = 18
 const DAY = 86_400_000
 
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY
@@ -91,6 +96,8 @@ export function initSyncSchema(sql: SqlLike): void {
   // 一天一个游戏一行，没有别的列。cells 固定 CELLS 个字符，第 n 个字符是第 n 格这天同步了几次（DIGITS，最多记到 63）。
   // 大小和人数无关：13 周、两个游戏一共 182 行，不到 100 KB
   sql.exec('CREATE TABLE IF NOT EXISTS sync_grid (day TEXT NOT NULL, game TEXT NOT NULL, cells TEXT NOT NULL, PRIMARY KEY (day, game))')
+  // 降级后的桶（维护者 2026-12-28 定）。days、times 固定 2 × CELLS 个字符，每格两个字符：这个桶里活跃了几天、同步了几次
+  sql.exec('CREATE TABLE IF NOT EXISTS sync_bucket (tier TEXT NOT NULL, start TEXT NOT NULL, game TEXT NOT NULL, days TEXT NOT NULL, times TEXT NOT NULL, PRIMARY KEY (tier, start, game))')
 }
 
 const DIGITS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_'
@@ -123,7 +130,62 @@ export function rollSync(sql: SqlLike, today: string): void {
     const next = monthStart(addDays(month, 31))
     if (next <= today && !saved(`sync-month:${month.slice(0, 7)}`, game)) save(sql, `sync-month:${month.slice(0, 7)}`, `accounts:${game}`, accountsIn(sql, game, month, next))
   }
-  sql.exec('DELETE FROM sync_grid WHERE day < ?', addDays(today, -KEEP_DAYS))
+  demote(sql, today)
+}
+
+// ───────────── 降级：天 → 周 → 月 → 年 ─────────────
+
+type Tier = 'week' | 'month' | 'year'
+
+/** 两个字符记一个数，最多 4095 */
+const pack = (counts: readonly number[]) => counts.map((n) => DIGITS[Math.min(n, 4095) >> 6]! + DIGITS[Math.min(n, 4095) & 63]!).join('')
+export const unpack = (text: string) => Array.from({ length: CELLS }, (_, i) => DIGITS.indexOf(text[i * 2]!) * 64 + DIGITS.indexOf(text[i * 2 + 1]!))
+
+/** 周桶从星期一开始，但不跨月（月底切开），这样周并进月、月并进年都严格相等 */
+export function weekStart(day: string): string {
+  const monday = addDays(day, -((dayNumber(day) + 3) % 7))
+  return monday < monthStart(day) ? monthStart(day) : monday
+}
+
+function monthsAgo(today: string, n: number): string {
+  const date = new Date(`${monthStart(today)}T00:00:00Z`)
+  date.setUTCMonth(date.getUTCMonth() - n)
+  return date.toISOString().slice(0, 10)
+}
+
+function addTo(sql: SqlLike, tier: Tier, start: string, game: string, days: readonly number[], times: readonly number[]): void {
+  const old = sql.exec('SELECT days, times FROM sync_bucket WHERE tier = ? AND start = ? AND game = ?', tier, start, game).toArray()[0]
+  const plus = (a: readonly number[], b: unknown) => pack(old ? unpack(String(b)).map((n, i) => n + a[i]!) : a)
+  sql.exec(
+    'INSERT INTO sync_bucket (tier, start, game, days, times) VALUES (?, ?, ?, ?, ?) ON CONFLICT (tier, start, game) DO UPDATE SET days = excluded.days, times = excluded.times',
+    tier,
+    start,
+    game,
+    plus(days, old?.days),
+    plus(times, old?.times),
+  )
+}
+
+/**
+ * 到期的并进粗一级的桶，再从原来那一级删掉：同一天的数据任何时候都只在一处。
+ * 中间没有 await，Durable Object 会把这些写入作为一个整体提交，不会并了一半。
+ */
+function demote(sql: SqlLike, today: string): void {
+  const dayLimit = addDays(today, -KEEP_DAYS)
+  for (const r of sql.exec('SELECT day, game, cells FROM sync_grid WHERE day < ? ORDER BY day', dayLimit).toArray()) {
+    const times = [...String(r.cells)].map((c) => DIGITS.indexOf(c))
+    addTo(sql, 'week', weekStart(String(r.day)), String(r.game), times.map((n) => (n > 0 ? 1 : 0)), times)
+  }
+  sql.exec('DELETE FROM sync_grid WHERE day < ?', dayLimit)
+
+  const move = (from: Tier, to: Tier, limit: string, startOf: (start: string) => string) => {
+    for (const r of sql.exec('SELECT start, game, days, times FROM sync_bucket WHERE tier = ? AND start < ? ORDER BY start', from, limit).toArray()) {
+      addTo(sql, to, startOf(String(r.start)), String(r.game), unpack(String(r.days)), unpack(String(r.times)))
+    }
+    sql.exec('DELETE FROM sync_bucket WHERE tier = ? AND start < ?', from, limit)
+  }
+  move('week', 'month', addDays(today, -WEEK_DAYS), monthStart)
+  move('month', 'year', monthsAgo(today, MONTHS), (start) => `${start.slice(0, 4)}-01-01`)
 }
 
 export function recordSync(sql: SqlLike, record: SyncRecord, today: string): void {
