@@ -11,7 +11,7 @@ export const ANNOUNCEMENTS: Announcement[] = [
     id: 'v1.1.12',
     kind: 'minor',
     version: '1.1.12',
-    date: '2026-12-29',
+    date: '2026-12-28',
     title: '新增同步统计',
     summary: '从鹰角同步记录时，网站会统计去重后的有效请求次数（使用无法还原 UID 的隐私散列算法，也只用 UID 参与计算）。',
     sections: [
