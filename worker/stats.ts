@@ -13,7 +13,7 @@
  * 用户可以在网站的“关于”页关闭统计。
  */
 
-import { churn, hasCells, initSyncSchema, liveSync, parseChurn, parseSyncRecord, recordSync, rollSync } from './sync-stats'
+import { churn, initSyncSchema, liveSync, parseChurn, parseSyncRecord, recordSync, rollSync } from './sync-stats'
 
 export const STATS_PREFIX = '/api/stats/'
 export const GAMES = ['arknights', 'endfield'] as const
@@ -106,7 +106,6 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
 /** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录；同步统计的格子（sync-stats.ts）不在里面。
  * since：只要这一天以后的每日数字（总数和每月的照常返回）。管理工具自动刷新时用，免得反复读全部历史，超过免费额度 */
 export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<string, Record<string, number>> {
-  rollSync(sql, cnDay(now))
   const out = liveSync(sql, cnDay(now))
   const rows = since
     ? ['all', 'month:', 'sync-month:', `day:${since}`, `sync-day:${since}`].flatMap((from) =>
@@ -132,17 +131,21 @@ export class UsageStats {
     this.storage = state.storage
     initSchema(this.sql)
     initSyncSchema(this.sql)
+    // 第一次运行时定好闹钟，之后由闹钟自己续；处理请求时不用再管
+    void state.blockConcurrencyWhile(async () => {
+      if ((await this.storage.getAlarm()) === null) await this.setMidnightAlarm()
+    })
   }
 
-  /** 北京时间零点过后执行：即使没有人访问，过期的格子也会按时删掉 */
+  /** 每天北京时间 0:01 执行一次：整理同步统计。这次没做成，下一次会把漏掉的日子一起补上 */
   async alarm(): Promise<void> {
+    // 先续上明天的，整理出错也不会断
+    await this.setMidnightAlarm()
     rollSync(this.sql, cnDay(Date.now()))
-    if (hasCells(this.sql)) await this.rollAtMidnight()
   }
 
-  private async rollAtMidnight(): Promise<void> {
-    if ((await this.storage.getAlarm()) !== null) return
-    await this.storage.setAlarm(Date.parse(`${cnDay(Date.now())}T00:00:00+08:00`) + 86_400_000 + 60_000)
+  private setMidnightAlarm(): Promise<void> {
+    return this.storage.setAlarm(Date.parse(`${cnDay(Date.now())}T00:00:00+08:00`) + 86_400_000 + 60_000)
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -158,7 +161,6 @@ export class UsageStats {
       const record = parseSyncRecord(await request.json().catch(() => null))
       if (!record) return new Response(null, { status: 400 })
       recordSync(this.sql, record, cnDay(Date.now()))
-      if (record.cell !== undefined) await this.rollAtMidnight()
       return new Response(null, { status: 204 })
     }
     // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内

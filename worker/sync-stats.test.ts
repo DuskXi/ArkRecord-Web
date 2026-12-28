@@ -26,6 +26,11 @@ const setup = () => {
 const rows = (sql: SqlLike, table: string) => sql.exec(`SELECT * FROM ${table}`).toArray()
 const hit = (sql: SqlLike, cell: number, day: string, game: SyncGame = 'arknights') => recordSync(sql, { step: 'verify', outcome: 'ok', game, cell }, day)
 const at = (day: string) => Date.parse(`${day}T12:00:00+08:00`)
+/** 当天的闹钟跑过之后读到的数字 */
+const read = (sql: SqlLike, day: string, since?: string) => {
+  rollSync(sql, day)
+  return readHistory(sql, at(day), since)
+}
 const P1 = '2026-12-31'
 /** P1 之后第 n 天 */
 const day = (n: number) => new Date(Date.parse(`${P1}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
@@ -79,7 +84,7 @@ describe('存储', () => {
     hit(sql, 8, P1, 'endfield')
     hit(sql, 7, day(1))
     expect(rows(sql, 'sync_grid')).toContainEqual({ day: P1, game: 'arknights', cells: `0000000${'2'}${'0'.repeat(CELLS - 8)}` })
-    expect(readHistory(sql, at(day(1)))).toMatchObject({
+    expect(read(sql, day(1))).toMatchObject({
       [`sync-day:${P1}`]: { 'accounts:arknights': 1, 'accounts:endfield': 1, 'verify:ok': 3 },
       [`sync-day:${day(1)}`]: { 'accounts:arknights': 1, 'accounts:endfield': 0 },
       'sync-month:2026-12': { 'accounts:arknights': 1 },
@@ -101,8 +106,8 @@ describe('存储', () => {
     const sql = setup()
     for (let n = 0; n < 40; n++) hit(sql, n, day(n))
     sql.exec("INSERT INTO counters (scope, key, value) VALUES ('all', 'users', 9), ('day:2026-01-01', 'new', 1), ('month:2026-01', 'active', 2)")
-    const full = readHistory(sql, at(day(39)))
-    const recent = readHistory(sql, at(day(39)), day(38))
+    const full = read(sql, day(39))
+    const recent = read(sql, day(39), day(38))
     expect(Object.keys(recent).toSorted()).toEqual(['all', 'month:2026-01', 'sync-month:2026-12', 'sync-month:2027-01', 'sync-month:2027-02', `sync-day:${day(38)}`, `sync-day:${day(39)}`].toSorted())
     for (const [scope, value] of Object.entries(recent)) expect(value).toEqual(full[scope])
   })
@@ -112,7 +117,7 @@ describe('存储', () => {
     recordSync(sql, { step: 'verify', outcome: 'expired', game: 'arknights', cell: 3 }, P1)
     recordSync(sql, { step: 'login', outcome: 'error' }, P1)
     expect(rows(sql, 'sync_grid')).toEqual([])
-    expect(readHistory(sql, at(P1))[`sync-day:${P1}`]).toMatchObject({ 'verify:expired': 1, 'login:error': 1, 'accounts:arknights': 0 })
+    expect(read(sql, P1)[`sync-day:${P1}`]).toMatchObject({ 'verify:expired': 1, 'login:error': 1, 'accounts:arknights': 0 })
   })
 
   it('格子保留 91 天，之后每天、每月的账号数还在', () => {
@@ -122,10 +127,10 @@ describe('存储', () => {
     rollSync(sql, today)
     const kept = rows(sql, 'sync_grid').map((r) => String(r.day))
     expect([kept.length, kept.toSorted()[0]]).toEqual([91, day(9)])
-    const history = readHistory(sql, at(today))
+    const history = read(sql, today)
     expect(history[`sync-day:${P1}`]).toMatchObject({ 'accounts:arknights': 1 })
     near(history['sync-month:2027-01']!['accounts:arknights'], 31)
-    expect(readHistory(sql, at(today))).toEqual(history)
+    expect(read(sql, today)).toEqual(history)
   })
 
   it('同一份数据，换个口径就能重新算流失', () => {
@@ -173,7 +178,7 @@ describe('存储', () => {
   it('读取接口不返回格子；内部接口只收规定的内容', () => {
     const sql = setup()
     hit(sql, 333, P1)
-    expect(JSON.stringify([readHistory(sql, at(P1)), churn(sql, day(3), { length: 1, missed: 1, end: day(3) })])).not.toContain('333')
+    expect(JSON.stringify([read(sql, P1), churn(sql, day(3), { length: 1, missed: 1, end: day(3) })])).not.toContain('333')
     for (const bad of [null, {}, { step: 'x', outcome: 'ok' }, { step: 'verify', outcome: 'ok', game: 'arknights' }, { step: 'verify', outcome: 'ok', game: 'arknights', cell: 512 }, { step: 'verify', outcome: 'ok', game: 'x', cell: 1 }]) {
       expect(parseSyncRecord(bad)).toBeNull()
     }
@@ -187,12 +192,13 @@ describe('接在转发后面', () => {
   afterEach(() => vi.unstubAllGlobals())
   const PATH = '/api/hg/binding/account/binding/v1/u8_token_by_uid'
   const UID = '987654321'
-  const send = async (envelope: object, reply: Response, storage: object = {}) => {
+  const send = async (envelope: object, reply: Response, storage: object = {}, broken = false) => {
     const alarms: number[] = []
     let alarm: number | null = null
     const sql = memorySql()
     const instance = new UsageStats({
       storage: { sql, getAlarm: async () => alarm, setAlarm: async (t: number) => void alarms.push((alarm = t)), ...storage },
+      blockConcurrencyWhile: (run: () => Promise<unknown>) => run(),
     } as unknown as DurableObjectState)
     const bodies: string[] = []
     const env = {
@@ -201,6 +207,7 @@ describe('接在转发后面', () => {
         get: () => ({
           fetch: (url: string, init?: RequestInit) => {
             bodies.push(String(init?.body))
+            if (broken) return Promise.reject(new Error('x'))
             return instance.fetch(new Request(url, init))
           },
         }),
@@ -217,13 +224,13 @@ describe('接在转发后面', () => {
     const res = (await worker.fetch(request as never, env, { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as never)) as Response
     const text = await res.text()
     await Promise.all(waits)
-    return { res, text, bodies, sql, alarms, upstream }
+    return { res, text, bodies, sql, alarms, upstream, instance }
   }
   const body = { token: 'SECRET-TOKEN', uid: UID }
 
-  it('成功时响应原样返回；存储只收到格子号，没有 UID 和 token；预定第二天零点清理', async () => {
+  it('成功时响应原样返回；存储只收到格子号，没有 UID 和 token', async () => {
     const reply = '{"status":0,"data":{"token":"SECRET-U8"}}'
-    const { res, text, bodies, sql, alarms, upstream } = await send({ body, game: 'endfield' }, new Response(reply, { headers: { 'content-type': 'application/json' } }))
+    const { res, text, bodies, sql, upstream } = await send({ body, game: 'endfield' }, new Response(reply, { headers: { 'content-type': 'application/json' } }))
     expect([res.status, text]).toEqual([200, reply])
     expect(bodies.map((b) => JSON.parse(b) as unknown)).toEqual([{ step: 'verify', outcome: 'ok', game: 'endfield', cell: await cellOf('endfield', UID) }])
     for (const secret of [UID, 'SECRET']) {
@@ -232,8 +239,25 @@ describe('接在转发后面', () => {
     }
     // 游戏名不发给鹰角
     expect(upstream.mock.calls[0]![1].body).toBe(JSON.stringify(body))
+  })
+
+  it('整理只由闹钟执行：启动时定一次，处理请求时不动，跑完续到第二天', async () => {
+    const { sql, alarms, instance } = await send({ body, game: 'endfield' }, Response.json({ status: 0 }))
     expect(alarms).toHaveLength(1)
-    expect(alarms[0]! - Date.now()).toBeLessThanOrEqual(86_460_000)
+    const wait = alarms[0]! - Date.now()
+    expect(wait).toBeGreaterThan(0)
+    expect(wait).toBeLessThanOrEqual(86_460_000)
+    expect(new Date(alarms[0]! + 8 * 3_600_000).toISOString().slice(11, 16)).toBe('00:01')
+
+    const old = '2026-01-01'
+    hit(sql, 5, old)
+    await instance.fetch(new Request('https://stats/sync', { method: 'POST', body: JSON.stringify({ step: 'verify', outcome: 'ok', game: 'endfield', cell: 1 }) }))
+    await instance.fetch(new Request('https://stats/history'))
+    expect(rows(sql, 'sync_grid').some((r) => r.day === old)).toBe(true)
+    await instance.alarm()
+    expect(rows(sql, 'sync_grid').some((r) => r.day === old)).toBe(false)
+    expect(rows(sql, 'counters')).toContainEqual({ scope: `sync-day:${old}`, key: 'accounts:arknights', value: 1 })
+    expect(alarms).toHaveLength(2)
   })
 
   it('鹰角没有确认 UID 时不算格子；旧版页面没有带游戏名，只记次数', async () => {
@@ -241,12 +265,11 @@ describe('接在转发后面', () => {
     expect(JSON.parse(expired.bodies[0]!)).toEqual({ step: 'verify', outcome: 'expired' })
     const old = await send({ body }, Response.json({ status: 0 }))
     expect(JSON.parse(old.bodies[0]!)).toEqual({ step: 'verify', outcome: 'ok' })
-    expect(old.alarms).toEqual([])
   })
 
   it('不认识的游戏名拒绝；统计出错不影响同步', async () => {
     expect((await send({ body, game: 'x' }, Response.json({}))).res.status).toBe(400)
-    const broken = await send({ body, game: 'arknights' }, Response.json({ status: 0 }), { getAlarm: async () => Promise.reject(new Error('x')) })
+    const broken = await send({ body, game: 'arknights' }, Response.json({ status: 0 }), undefined, true)
     expect(broken.res.status).toBe(200)
   })
 })

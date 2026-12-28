@@ -113,9 +113,8 @@ const accountsIn = (sql: SqlLike, game: string, from: string, to: string) => acc
 
 const monthStart = (day: string) => `${day.slice(0, 7)}-01`
 
-/** 把过完的日子、过完的月份存成数字，删掉过期的格子。记录、读取之前和每天零点过后都会调用，每天只真正做一次 */
+/** 把过完的日子、过完的月份存成数字，删掉过期的格子。只由每天零点过后的闹钟执行（stats.ts 的 alarm），处理请求时不做；哪天的闹钟没跑成，下一次会一起补上 */
 export function rollSync(sql: SqlLike, today: string): void {
-  if (Number(sql.exec("SELECT value FROM counters WHERE scope = 'sync-meta' AND key = 'rolled'").toArray()[0]?.value) === dayNumber(today)) return
   const saved = (scope: string, game: string) => sql.exec('SELECT 1 FROM counters WHERE scope = ? AND key = ?', scope, `accounts:${game}`).toArray().length > 0
   for (const row of sql.exec('SELECT DISTINCT day, game FROM sync_grid WHERE day < ?', today).toArray()) {
     const [day, game] = [String(row.day), String(row.game)]
@@ -125,11 +124,9 @@ export function rollSync(sql: SqlLike, today: string): void {
     if (next <= today && !saved(`sync-month:${month.slice(0, 7)}`, game)) save(sql, `sync-month:${month.slice(0, 7)}`, `accounts:${game}`, accountsIn(sql, game, month, next))
   }
   sql.exec('DELETE FROM sync_grid WHERE day < ?', addDays(today, -KEEP_DAYS))
-  save(sql, 'sync-meta', 'rolled', dayNumber(today))
 }
 
 export function recordSync(sql: SqlLike, record: SyncRecord, today: string): void {
-  rollSync(sql, today)
   bump(sql, `sync-day:${today}`, `${record.step}:${record.outcome}`)
   if (record.game === undefined || record.cell === undefined || record.outcome !== 'ok') return
   const cells = grids(sql, record.game, today, addDays(today, 1))[0]?.cells ?? EMPTY
@@ -137,9 +134,6 @@ export function recordSync(sql: SqlLike, record: SyncRecord, today: string): voi
   const updated = cells.slice(0, record.cell) + next + cells.slice(record.cell + 1)
   sql.exec('INSERT INTO sync_grid (day, game, cells) VALUES (?, ?, ?) ON CONFLICT (day, game) DO UPDATE SET cells = excluded.cells', today, record.game, updated)
 }
-
-/** 还有没有要清理的格子：有就继续定每天的闹钟 */
-export const hasCells = (sql: SqlLike): boolean => sql.exec('SELECT 1 FROM sync_grid LIMIT 1').toArray().length > 0
 
 /** 今天、这个月到现在为止的数字（过完的在 counters 里）。不返回格子 */
 export function liveSync(sql: SqlLike, today: string): Record<string, Record<string, number>> {
@@ -185,7 +179,6 @@ export function parseChurn(params: URLSearchParams, today: string): ChurnQuery |
 
 /** 从 end 往前一期一期切，新的在前。只算完整的期：今天还没过完，不算在内；开始统计之前的也不算 */
 export function churn(sql: SqlLike, today: string, { length, missed, end }: ChurnQuery): Record<string, PeriodRow[]> {
-  rollSync(sql, today)
   const out: Record<string, PeriodRow[]> = {}
   for (const game of SYNC_GAMES) {
     out[game] = []
