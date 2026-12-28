@@ -1,5 +1,5 @@
 /**
- * Cloudflare 的只读统计：云同步存档数、每天有几个不同的存档同步过、各接口每天的请求数。
+ * Cloudflare 的只读统计：今天的免费额度用了多少（整个账户，按 Worker 分）、云同步存档数、每天有几个不同的存档同步过、各接口每天的请求数。
  * 令牌从仓库根目录的 .env 读（CF_TOKEN=…，只读权限），只留在主进程里。只返回次数，不返回账号 ID、对象 ID、IP；报错也不带原文（原文里有账号 ID）。
  *
  * 从新到旧分批查，查到一批就交给 emit 一批。过去的日子不会再变，次数存进本机文件，以后只查今天和昨天；
@@ -114,6 +114,25 @@ export async function cloudflareReport(from, file, emit = () => {}) {
     emit({ vaults: existing.size, vaults7: week.size, vaults28: recent.size, activeByDay: Object.fromEntries(active) })
   }
 
+  /** 免费额度按整个账户算，UTC 零点重置，所以按 UTC 的今天查，不限定是哪个 Worker */
+  const countQuota = async () => {
+    const now = new Date()
+    const range = 'filter: {datetime_geq: $s, datetime_leq: $e}'
+    const query = `query($a: String!, $s: Time!, $e: Time!) { viewer { accounts(filter: {accountTag: $a}) {
+      workers: workersInvocationsAdaptive(limit: 1000, ${range}) { dimensions { scriptName } sum { requests } }
+      objects: durableObjectsInvocationsAdaptiveGroups(limit: 1000, ${range}) { dimensions { scriptName } sum { requests } }
+      rows: durableObjectsPeriodicGroups(limit: 1000, ${range}) { sum { rowsRead rowsWritten } } } } }`
+    const res = await call('/graphql', { query, variables: { a: ids.account, s: `${now.toISOString().slice(0, 10)}T00:00:00Z`, e: now.toISOString() } })
+    const { workers, objects, rows } = res.data.viewer.accounts[0]
+    const split = (list) => {
+      const by = {}
+      for (const r of list) by[r.dimensions.scriptName] = (by[r.dimensions.scriptName] ?? 0) + r.sum.requests
+      return { total: Object.values(by).reduce((a, b) => a + b, 0), by }
+    }
+    const add = (key) => ({ total: rows.reduce((n, r) => n + r.sum[key], 0) })
+    emit({ quota: { workers: split(workers), objects: split(objects), rowsRead: add('rowsRead'), rowsWritten: add('rowsWritten') } })
+  }
+
   const countDays = async () => {
     // 按北京时间分天；免费版每一项最多查一天的范围，但一个请求可以放好几项
     const today = Math.floor((Date.now() + CN) / DAY) * DAY - CN
@@ -151,7 +170,7 @@ export async function cloudflareReport(from, file, emit = () => {}) {
       if (!accounts.result[0] || !zones.result[0]) return emit({ error: '令牌看不到账号或域名。', done: true })
       ids = { account: accounts.result[0].id, zone: zones.result[0].id }
     }
-    await Promise.all([countVaults(), countDays()])
+    await Promise.all([countQuota(), countVaults(), countDays()])
     save()
     emit({ done: true })
   } catch (error) {

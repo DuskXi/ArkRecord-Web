@@ -199,7 +199,7 @@ describe('管理接口', () => {
 
   it('没登录时什么都读不到，超过频率时拒绝', async () => {
     const { call } = await setup()
-    for (const [m, p] of [['GET', 'stats'], ['GET', 'churn?length=14&missed=2'], ['GET', 'feedback'], ['POST', 'feedback'], ['POST', 'logout'], ['GET', 'x']] as const) {
+    for (const [m, p] of [['GET', 'stats'], ['GET', 'churn?length=14&missed=2'], ['GET', 'outside'], ['GET', 'feedback'], ['POST', 'feedback'], ['POST', 'logout'], ['GET', 'x']] as const) {
       expect((await call(m, p, m === 'POST' ? {} : undefined)).status, p).toBe(401)
       expect((await call(m, p, m === 'POST' ? {} : undefined, 'A'.repeat(43))).status, p).toBe(401)
     }
@@ -220,6 +220,7 @@ describe('管理接口', () => {
     expect(keyed).not.toContain('synthetic')
     expect(await (await call('GET', 'churn?length=14&missed=2', undefined, token)).json()).toEqual({ arknights: [], endfield: [] })
     expect((await call('GET', 'churn?length=60&missed=9', undefined, token)).status).toBe(400)
+    expect(await (await call('GET', 'outside', undefined, token)).json()).toEqual([])
     const res = await call('GET', 'feedback', undefined, token)
     expect(res.headers.get('cache-control')).toBe('no-store')
     const text = await res.text()

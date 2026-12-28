@@ -342,6 +342,61 @@ function feedback(list) {
   return list.length ? list.map((f) => cards.get(f.id).card) : [note('还没有反馈。')]
 }
 
+const REASON = { preflight: '预检被拒', cross_origin: '跨域被拒', missing_client_header: '缺少本站标记' }
+
+/** 外站借用记录（worker/outside.ts）：全是已经被拒绝的请求，和本站用户无关 */
+function outside(list) {
+  const about = note('其他网站或脚本想用本站接口、已经被拒绝的请求，没有转发给鹰角，也不算进“同步”页。大约 20 秒写一次，次数略有出入。“预检”是浏览器跨域前的试探。假装成本站页面的脚本认不出来，不在里面。保留 180 天。')
+  if (!list.length) return [note('还没有外站借用的记录。'), about]
+  const total = (rows) => rows.reduce((n, r) => n + r.hits, 0)
+  const byDay = eachDay([...new Set(list.map((r) => r.day))].toSorted()).map((day) => {
+    const a = total(list.filter((r) => r.day === day))
+    return { day, a, tip: `${a} 次` }
+  })
+  const source = (r) => r.source || `没有来源${r.network ? `（${r.network}）` : ''}`
+  const sources = [...Map.groupBy(list, source)].map(([name, rows]) => [name, total(rows), new Set(rows.map((r) => r.day)).size, [...new Set(rows.map((r) => r.client))].join('、'), time(Math.max(...rows.map((r) => r.last)))]).toSorted((a, b) => b[1] - a[1])
+  return [
+    tiles([
+      ['今天被拒绝', byDay.at(-1).a],
+      ['近 7 天', byDay.slice(-7).reduce((n, d) => n + d.a, 0)],
+      ['来源数', sources.length],
+    ]),
+    card('每天被拒绝的次数', chart(byDay, '每天被拒绝的外站请求')),
+    card('按来源', table(['来源', '次数', '出现天数', '工具', '最近一次'], sources)),
+    card('明细', table(['日期', '来源', '接口', '原因', '工具', '次数', '最近一次'], list.map((r) => [r.day, source(r), r.api, REASON[r.reason] ?? r.reason, r.client, r.hits, time(r.last)]))),
+    about,
+  ]
+}
+
+/** 免费版每天的额度，按整个 Cloudflare 账户算，UTC 零点（北京时间 8:00）重置 */
+const LIMITS = [
+  ['workers', 'Worker 请求', 100_000],
+  ['objects', '存储对象请求', 100_000],
+  ['rowsRead', '存储读取行数', 5_000_000],
+  ['rowsWritten', '存储写入行数', 100_000],
+]
+const OURS = { arkrecord: '正式站', 'arkrecord-next': '测试站' }
+
+function quota(q) {
+  if (!q) return []
+  const percent = (n, limit) => `${((n / limit) * 100).toFixed(1)}%`
+  const rows = LIMITS.map(([key, label, limit]) => {
+    const used = q[key].total ?? 0
+    const line = el('p', { className: used / limit > 0.7 ? 'error' : '', textContent: `${label}：${used.toLocaleString()} / ${limit.toLocaleString()}（${percent(used, limit)}）${used / limit > 0.7 ? '，快用完了' : ''}` })
+    return line
+  })
+  const names = [...new Set([...Object.keys(OURS), ...Object.keys(q.workers.by).toSorted((a, b) => q.workers.by[b] - q.workers.by[a])])]
+  const cell = (part, name) => `${(part.by[name] ?? 0).toLocaleString()}`
+  return [
+    card(
+      '今天的免费额度：整个账户共用',
+      ...rows,
+      table(['Worker', 'Worker 请求', '占账户额度', '存储对象请求'], names.map((n) => [OURS[n] ? `${OURS[n]}（${n}）` : n, cell(q.workers, n), percent(q.workers.by[n] ?? 0, LIMITS[0][2]), cell(q.objects, n)])),
+      note('Cloudflare 的免费额度按账户算，不按网站算：你其他 Worker 用掉的也从里面扣，任何一个用完，本站也会受影响。每天北京时间 8:00 重置。数字是抽样估算的，有几分钟延迟；超过 70% 变红。'),
+    ),
+  ]
+}
+
 function cloudflare(r) {
   const days = r.days ?? []
   const used = r.activeByDay ?? {}
@@ -349,6 +404,7 @@ function cloudflare(r) {
   const synced = days.map((d) => ({ day: d.day, a: used[d.day] ?? 0, tip: `${used[d.day] ?? '没有数据'} 个存档，请求 ${d.cloud} 次` }))
   return [
     ...(r.error ? [note(r.error)] : []),
+    ...quota(r.quota),
     tiles([
       ['云同步存档（全部）', r.vaults ?? '…'],
       ['近 28 天同步过', r.vaults28 ?? '…'],
@@ -363,13 +419,13 @@ function cloudflare(r) {
           card('每天', table(['日期', '同步过的存档', '云同步请求', '登录', '鹰角转发', '统计上报', '反馈'], days.toReversed().map((d) => [d.day, used[d.day] ?? '—', d.cloud, d.login, d.hg, d.ping, d.feedback]))),
         ]
       : []),
-    note('只看正式站，和右上角选哪个站无关。“同步过”已经按存档去重，一天同步几次都只算一个。存档按游戏账号算，方舟和终末地都开通的人占两个，所以实际人数在存档数的一半到全部之间。“请求”和“登录”是次数，不是人数，由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
+    note('除了免费额度，其余只看正式站，和右上角选哪个站无关。“同步过”已经按存档去重，一天同步几次都只算一个。存档按游戏账号算，方舟和终末地都开通的人占两个，所以实际人数在存档数的一半到全部之间。“请求”和“登录”是次数，不是人数，由 Cloudflare 抽样估算，次数少的日子不准。Cloudflare 只能查最近 28 天，查过的会存在这台电脑上，以后能看到更早的。'),
   ]
 }
 
 // ───────────── 加载：登录后几页一起在后台加载，之后自动刷新，有变化才更新画面 ─────────────
 
-const VIEWS = { stats, sync, feedback, cloudflare }
+const VIEWS = { stats, sync, feedback, cloudflare, outside }
 /** 同步页的数据就在统计接口里，不单独请求 */
 const SOURCE = { sync: 'stats' }
 const sourceOf = (name) => SOURCE[name] ?? name
@@ -381,7 +437,7 @@ let round = 0
 
 function reset() {
   round++
-  pages = { stats: {}, churn: {}, feedback: {}, cloudflare: {} }
+  pages = { stats: {}, churn: {}, feedback: {}, cloudflare: {}, outside: {} }
   cards.clear()
   $('content').replaceChildren()
   $('message').textContent = ''

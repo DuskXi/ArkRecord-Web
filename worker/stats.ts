@@ -13,6 +13,7 @@
  * 用户可以在网站的“关于”页关闭统计。
  */
 
+import { initOutsideSchema, MAX_WRITES, parseOutside, pruneOutside, readOutside, recordOutside } from './outside'
 import { churn, initSyncSchema, liveSync, parseChurn, parseSyncRecord, recordSync, rollSync } from './sync-stats'
 
 export const STATS_PREFIX = '/api/stats/'
@@ -121,11 +122,14 @@ export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<
 const HOUR = 3_600_000
 
 /**
- * 全站共用一个实例（idFromName('global')）。Durable Object 单线程执行，计数不会互相覆盖；
+ * 全站的统计共用一个实例（idFromName('global')）；外站借用记录用另一个（见 outside.ts），两边的数据不在一起。
+ * Durable Object 单线程执行，计数不会互相覆盖；
  * SQLite 在实例本地，单次上报只需几微秒。
  */
 export class UsageStats {
   private readonly sql: SqlLike
+  /** 今天写了几行外站借用记录；太多就不再写，免得用完免费额度 */
+  private outside = { day: '', writes: 0 }
   private readonly storage: Pick<DurableObjectStorage, 'getAlarm' | 'setAlarm'>
 
   constructor(state: DurableObjectState) {
@@ -133,6 +137,7 @@ export class UsageStats {
     this.storage = state.storage
     initSchema(this.sql)
     initSyncSchema(this.sql)
+    initOutsideSchema(this.sql)
     // 闹钟平时由自己续。每次对象被唤醒（闲置后有人访问网站、部署新版本）时核对一次：
     // 没有闹钟、早就该响却没响、或者定得太远，都重新定，所以断了也会自己接上
     void state.blockConcurrencyWhile(async () => {
@@ -147,6 +152,7 @@ export class UsageStats {
     // 先续上明天的，整理出错也不会断
     await this.setNextAlarm()
     rollSync(this.sql, cnDay(Date.now()))
+    pruneOutside(this.sql)
     // 管理工具据此显示上次整理的时间，太久没有整理会报警
     this.sql.exec("INSERT INTO counters (scope, key, value) VALUES ('sync-meta', 'rolled', ?) ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value", Date.now())
   }
@@ -169,6 +175,16 @@ export class UsageStats {
       const record = parseSyncRecord(await request.json().catch(() => null))
       if (!record) return new Response(null, { status: 400 })
       recordSync(this.sql, record, cnDay(Date.now()))
+      return new Response(null, { status: 204 })
+    }
+    if (pathname === '/outside') {
+      if (request.method === 'GET') return Response.json(readOutside(this.sql))
+      const hits = parseOutside(await request.json().catch(() => null))
+      if (!hits) return new Response(null, { status: 400 })
+      const day = cnDay(Date.now())
+      if (this.outside.day !== day) this.outside = { day, writes: 0 }
+      if (this.outside.writes < MAX_WRITES) recordOutside(this.sql, hits)
+      this.outside.writes += hits.length
       return new Response(null, { status: 204 })
     }
     // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内

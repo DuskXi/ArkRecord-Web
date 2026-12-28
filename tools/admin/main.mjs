@@ -76,7 +76,7 @@ const handlers = {
   async call(site, method, route, body) {
     const churn = method === 'GET' && /^churn\?length=\d{1,2}&missed=\d{1,2}(&end=\d{4}-\d{2}-\d{2})?$/.test(route)
     const recent = method === 'GET' && /^stats\?since=\d{4}-\d{2}-\d{2}$/.test(route)
-    if (!churn && !recent && !['GET stats', 'GET feedback', 'POST feedback'].includes(`${method} ${route}`)) throw new Error('不允许的接口')
+    if (!churn && !recent && !['GET stats', 'GET outside', 'GET feedback', 'POST feedback'].includes(`${method} ${route}`)) throw new Error('不允许的接口')
     const s = current(site)
     if (!s) return { status: 401 }
     const res = await request(site, method, route, body, s.token)

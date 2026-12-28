@@ -11,6 +11,7 @@
  * 接口能读到的只有计数器和反馈内容。云同步的数据是密文，这里不提供任何访问。
  */
 import { fromBase64url, toBase64url } from './base64url'
+import { OUTSIDE } from './outside'
 import { hasCellKey } from './sync-stats'
 
 export const ADMIN_PREFIX = '/api/admin/'
@@ -262,6 +263,7 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL, all
   }
   // 统计口径（一期几天、从哪天切、连续几期没来算流失）由查询参数给出，在存储里算好再返回
   if (route === 'GET churn') return relay(await stub(env.STATS).fetch(`https://internal/churn${url.search}`))
+  if (route === 'GET outside') return relay(await stub(env.STATS, OUTSIDE).fetch('https://internal/outside'))
   if (route === 'GET feedback') return relay(await stub(feedback).fetch('https://internal/list'))
   if (route === 'POST feedback') return relay(await stub(feedback).fetch('https://internal/reply', { method: 'POST', body: JSON.stringify(body) }))
   return fail(404, 'not_found')

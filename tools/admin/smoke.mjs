@@ -67,6 +67,8 @@ async function run() {
     throw new Error(`${e.message}\n${log.slice(-1500)}`)
   })
 
+  // 外站借用：被拒绝，20 秒后写进单独的记录，最后再看
+  for (let i = 0; i < 3; i++) await fetch(`${BASE}/api/hg/as/user/oauth2/v2/grant`, { method: 'OPTIONS', headers: { origin: 'https://other.example' } })
   const own = { 'content-type': 'application/json', 'x-arkrecord-client': '1', origin: BASE }
   await fetch(`${BASE}/api/stats/ping`, { method: 'POST', headers: own, body: JSON.stringify({ first: true, newMonth: true, games: ['arknights'], newGames: ['arknights'] }) })
   const text = '合成的反馈 <img src=x onerror=alert(1)>'
@@ -105,6 +107,20 @@ async function run() {
   check('刷新不覆盖写到一半的回复', (await js("[...document.querySelectorAll('article textarea')].map((t) => t.value).join()")) === ',写到一半')
   await js("document.querySelector('[data-tab=stats]').click()")
   check('切换页面立刻显示已有数据', (await js("document.querySelectorAll('.tiles .card').length")) > 0)
+  await js("document.querySelector('[data-tab=outside]').click()")
+  const foreign = await until('外站借用记录', async () => {
+    await js("document.getElementById('refresh').click()")
+    return js("/other\\.example/.test(document.getElementById('content').textContent)")
+  }, 40_000)
+  check('外站借用单独记录，不进统计', foreign && (await js("document.querySelector('.tiles b').textContent")) === '3')
+  if (process.env.SMOKE_SHOTS) {
+    const shot = async (name) => writeFileSync(path.join(process.env.SMOKE_SHOTS, `${name}.png`), (await window.webContents.capturePage()).toPNG())
+    await shot('outside')
+    await js("document.querySelector('[data-tab=cloudflare]').click()")
+    await until('额度', () => js("/今天的免费额度/.test(document.getElementById('content').textContent)"), 30_000)
+    await new Promise((r) => setTimeout(r, 500))
+    await shot('quota')
+  }
   check('没登录读不到', (await fetch(`${BASE}/api/admin/feedback`)).status === 401)
   check('界面不能直接访问网络', await js(`fetch('${BASE}/api/health').then(() => false, () => true)`))
 

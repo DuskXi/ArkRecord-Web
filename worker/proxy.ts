@@ -6,9 +6,11 @@
 import { CLOUD_PREFIX } from '../shared/cloud-protocol'
 import { ADMIN_PREFIX, type AdminEnv, handleAdmin } from './admin'
 import { type CloudEnv, handleCloud } from './cloud'
+import { RESULT_HEADER } from './cloud-vault'
 import { FEEDBACK_PREFIX, hashToken, newFeedbackId, newFeedbackToken, parseFeedback } from './feedback'
 import { GAMEDATA_PREFIX, handleGamedata } from './gamedata'
 import { handleImage, IMAGE_PREFIX } from './images'
+import { describeOutside, noteOutside } from './outside'
 import { handlePage, PAGES } from './pages'
 import { checkSameOrigin, rateLimitClient } from './security'
 import { parsePing, STATS_PREFIX } from './stats'
@@ -92,6 +94,16 @@ export function parseEnvelope(text: string, route: Route): ProxyEnvelope | null 
 /** Worker 的请求入口 */
 export async function handleRequest(request: Request, env: Env, ctx?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   const url = new URL(request.url)
+  const response = await route(request, env, url, ctx)
+  // 其他网站借用接口被拒绝的，单独记下来（见 outside.ts），和本站用户的统计无关
+  if (env.STATS && ctx && (response.status === 403 || request.method === 'OPTIONS')) {
+    const hit = describeOutside(request, url, response.headers.get('x-arkrecord-proxy') ?? response.headers.get(RESULT_HEADER))
+    if (hit) noteOutside(hit, env.STATS, (promise) => ctx.waitUntil(promise))
+  }
+  return response
+}
+
+async function route(request: Request, env: Env, url: URL, ctx?: Pick<ExecutionContext, 'waitUntil'>): Promise<Response> {
   if (url.pathname.startsWith(API_PREFIX)) return handleProxy(request, env, url, ctx)
   if (url.pathname.startsWith(STATS_PREFIX)) return handleStats(request, env, url, ctx)
   if (url.pathname === FEEDBACK_PREFIX || url.pathname.startsWith(`${FEEDBACK_PREFIX}/`)) return handleFeedback(request, env, url)
