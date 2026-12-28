@@ -141,8 +141,8 @@ const sources = [
             <li>实现见源码 <code class="font-mono text-xs">src/lib/usage.ts</code> 与 <code class="font-mono text-xs">worker/stats.ts</code>。</li>
             <li>
               <b class="text-highlighted">同步统计</b>（所有从鹰角同步的人都算在内，和上面的选择无关）：服务器记下每天同步成功、失败的总次数；
-              再把你的 UID 哈希后<b class="text-highlighted">只留下 0–1023 的一个格子号</b>，记这一格每天同步了几次，用来估算有多少账号在用、有多少不再来。
-              几十万个可能的 UID 共用一格，格子号无法还原出 UID，没有密钥可以解开。不保存 UID、IP、几点几分、token 和寻访记录；
+              再把你的 UID 用服务器密钥哈希后<b class="text-highlighted">只留下 0–65535 的一个格子号</b>，记这一格每天同步了几次，用来统计有多少账号在用、有多少不再来。
+              一万多个可能的 UID 共用一格，即使密钥泄露，格子号也无法还原出 UID。不保存 UID、IP、几点几分、token 和寻访记录；
               按天的格子保留 13 周，之后逐步合并成每周、每月、每年各用了几天，看不出是哪几天。存了什么、为什么认不出你、最坏会怎样，见
               <ULink :to="`${SECURITY_URL}#同步统计`" target="_blank" class="text-primary">安全说明的“同步统计”</ULink>。
             </li>

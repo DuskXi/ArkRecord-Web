@@ -213,7 +213,11 @@ describe('管理接口', () => {
     await stub(env.FEEDBACK!).fetch('https://f/submit', { method: 'POST', body: JSON.stringify({ id: 'FB-AAAAA-BBBBB', tokenHash, category: 'bug', message: '有问题啊', contact: 'qq' }) })
     const token = await enter()
 
-    expect(await (await call('GET', 'stats', undefined, token)).json()).toMatchObject({ all: { users: 1, 'users:endfield': 1 } })
+    expect(await (await call('GET', 'stats', undefined, token)).json()).toMatchObject({ all: { users: 1, 'users:endfield': 1 }, 'sync-meta': { keyed: 0 } })
+    Object.assign(env, { STATS_UID_SALT: 'synthetic-test-key-0123456789abcdef' })
+    const keyed = await (await call('GET', 'stats', undefined, token)).text()
+    expect(JSON.parse(keyed)).toMatchObject({ 'sync-meta': { keyed: 1 } })
+    expect(keyed).not.toContain('synthetic')
     expect(await (await call('GET', 'churn?length=14&missed=2', undefined, token)).json()).toEqual({ arknights: [], endfield: [] })
     expect((await call('GET', 'churn?length=60&missed=9', undefined, token)).status).toBe(400)
     const res = await call('GET', 'feedback', undefined, token)

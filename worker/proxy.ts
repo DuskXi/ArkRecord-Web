@@ -160,17 +160,18 @@ export async function handleProxy(request: Request, env: Env, url: URL, ctx?: Pi
     return proxyError(502, 'upstream_unreachable')
   }
   const step = watchedStep(rest.slice(0, slash), match.route.path)
-  if (step && env.STATS && ctx) ctx.waitUntil(countSync(env.STATS, step, envelope, upstreamResponse.clone()))
+  if (step && env.STATS && ctx) ctx.waitUntil(countSync(env.STATS, env.STATS_UID_SALT, step, envelope, upstreamResponse.clone()))
   return buildClientResponse(upstreamResponse, match.upstream)
 }
 
 /** 同步统计（sync-stats.ts）：在响应返回给浏览器之后进行，出错不影响同步。UID 只在这里算出格子号，不往下传 */
-async function countSync(stats: DurableObjectNamespace, step: string, envelope: ProxyEnvelope, response: Response): Promise<void> {
+async function countSync(stats: DurableObjectNamespace, secret: string | undefined, step: string, envelope: ProxyEnvelope, response: Response): Promise<void> {
   try {
     const record: SyncRecord = { step, outcome: outcomeOf(response.status, await response.text()) }
     const uid = envelope.body?.uid
     if (step === 'verify' && record.outcome === 'ok' && envelope.game && typeof uid === 'string') {
-      Object.assign(record, { game: envelope.game, cell: await cellOf(envelope.game, uid) })
+      const cell = await cellOf(secret, envelope.game, uid)
+      if (cell !== null) Object.assign(record, { game: envelope.game, cell })
     }
     await stats.get(stats.idFromName('global')).fetch('https://stats/sync', { method: 'POST', body: JSON.stringify(record) })
   } catch {

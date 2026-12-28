@@ -28,7 +28,7 @@ const app = useAppStore()
       <p class="mt-1 text-xs leading-relaxed text-muted">本站不用 Cookie 追踪你。下面两类数据由你决定：</p>
       <ul class="mt-2 space-y-1.5 text-xs leading-relaxed text-muted">
         <li>
-          <b class="text-highlighted">必要（始终开启）</b>：在你的浏览器里保存你自己的寻访记录、账号和设置。只存在你的浏览器里，不会上传。从鹰角同步时，服务器会记下同步次数和一个无法还原出 UID 的编号，用来估算有多少账号在用。
+          <b class="text-highlighted">必要（始终开启）</b>：在你的浏览器里保存你自己的寻访记录、账号和设置。只存在你的浏览器里，不会上传。从鹰角同步时，服务器会记下同步次数和一个无法还原出 UID 的编号，用来统计有多少账号在用。
         </li>
         <li>
           <b class="text-highlighted">统计（可选）</b>：本站的匿名使用人数统计（不含账号、UID 和任何标识符），以及 Cloudflare Web Analytics（不使用 Cookie 的访问量统计）。

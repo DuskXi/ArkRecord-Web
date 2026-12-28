@@ -1,6 +1,6 @@
 # ArkRecord 管理工具
 
-作者专用，只在本机运行：看统计的历史数据、从鹰角同步的次数和账号数（估算）、查看和回复站内反馈、看 Cloudflare 的流量。服务端是 [worker/admin.ts](../../worker/admin.ts)，安全设计见 [SECURITY.md](../../SECURITY.md) 的“作者的管理接口”。
+作者专用，只在本机运行：看统计的历史数据、从鹰角同步的次数和账号数、查看和回复站内反馈、看 Cloudflare 的流量。服务端是 [worker/admin.ts](../../worker/admin.ts)，安全设计见 [SECURITY.md](../../SECURITY.md) 的“作者的管理接口”。
 
 ## 启动
 

@@ -244,7 +244,7 @@ function renderChurn(data) {
     rows.length
       ? [el('h2', { textContent: title }), table(['日期', '账号', '同步次数', '用过 1 天', '2–5 天', '6 天以上', '新来的', '之后流失'], rows.map((r) => [`${r.from} – ${dayBefore(r.to)}`, r.accounts, r.times, r.days1, r.days2, r.days6, r.fresh ?? '—', goneText(r)]))]
       : [note(`${title}：还没有完整的一期。`)]
-  churnBody.replaceChildren(...list('明日方舟', data.arknights ?? []), ...list('终末地', data.endfield ?? []), note('“新来的”是前一期没来过的；“之后流失”是后面连续几期都没再来的，要等那几期过完才知道，所以显示“—”。人少时误差比较大。'))
+  churnBody.replaceChildren(...list('明日方舟', data.arknights ?? []), ...list('终末地', data.endfield ?? []), note('“新来的”是前一期没来过的；“之后流失”是后面连续几期都没再来的，要等那几期过完才知道，所以显示“—”。'))
 }
 
 /** 同步统计（worker/sync-stats.ts）：和统计页是同一次请求拿到的数据 */
@@ -267,7 +267,10 @@ function sync(scopes) {
   const rolled = get('sync-meta', 'rolled')
   const late = rolled && Date.now() - rolled > 26 * 3_600_000
   const health = el('p', { className: late ? 'error' : 'muted', textContent: rolled ? `上次每日整理：${time(rolled)}${late ? '。超过一天没有整理，每日闹钟可能停了；格子不会丢，恢复后会补算' : ''}` : '还没有执行过每日整理（每天 0:01）' })
+  // 旧版服务器没有 keyed，不提醒
+  const unkeyed = scopes['sync-meta']?.keyed === 0
   return [
+    ...(unkeyed ? [el('p', { className: 'error', textContent: '还没有设置密钥 STATS_UID_SALT，现在只统计次数，账号数是 0。设置方法见 docs/rewrite/README.md 的“同步统计的 Worker Secret”。' })] : []),
     health,
     tiles([
       ['今天的账号（方舟）', today.ak],
@@ -280,7 +283,7 @@ function sync(scopes) {
     churnCard,
     card('每月去重的账号', table(['月份', '方舟', '终末地'], months)),
     card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '接口成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
-    note('账号数是估算的：120 个左右误差约 ±3，300 个约 ±7。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。桌面版直接连接鹰角，不在里面。'),
+    note('账号数几乎精确：偶尔有两个账号落在同一格，按比例换算后，1000 个账号误差约 ±3。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。桌面版直接连接鹰角，不在里面。'),
   ]
 }
 
