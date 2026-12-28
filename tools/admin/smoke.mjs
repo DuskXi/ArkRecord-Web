@@ -114,11 +114,11 @@ async function run() {
   }, 40_000)
   check('外站借用单独记录，不进统计', foreign && (await js("document.querySelector('.tiles b').textContent")) === '3')
   if (process.env.SMOKE_SHOTS) {
-    const shot = async (name) => writeFileSync(path.join(process.env.SMOKE_SHOTS, `${name}.png`), (await window.webContents.capturePage()).toPNG())
+    // 等画面重画，不然会截到旧的
+    const shot = async (name) => (await new Promise((r) => setTimeout(r, 800)), writeFileSync(path.join(process.env.SMOKE_SHOTS, `${name}.png`), (await window.webContents.capturePage()).toPNG()))
     await shot('outside')
     await js("document.querySelector('[data-tab=cloudflare]').click()")
     await until('额度', () => js("/今天的免费额度/.test(document.getElementById('content').textContent)"), 30_000)
-    await new Promise((r) => setTimeout(r, 500))
     await shot('quota')
   }
   check('没登录读不到', (await fetch(`${BASE}/api/admin/feedback`)).status === 401)

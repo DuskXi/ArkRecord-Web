@@ -391,7 +391,7 @@ function quota(q) {
     card(
       '今天的免费额度：整个账户共用',
       ...rows,
-      table(['Worker', 'Worker 请求', '占账户额度', '存储对象请求'], names.map((n) => [OURS[n] ? `${OURS[n]}（${n}）` : n, cell(q.workers, n), percent(q.workers.by[n] ?? 0, LIMITS[0][2]), cell(q.objects, n)])),
+      table(['Worker', 'Worker 请求', '占账户额度', '存储对象请求'], names.map((n) => [OURS[n] ? `${OURS[n]}（${n}）` : n === '__unknown__' ? '（Cloudflare 没有标明）' : n, cell(q.workers, n), percent(q.workers.by[n] ?? 0, LIMITS[0][2]), cell(q.objects, n)])),
       note('Cloudflare 的免费额度按账户算，不按网站算：你其他 Worker 用掉的也从里面扣，任何一个用完，本站也会受影响。每天北京时间 8:00 重置。数字是抽样估算的，有几分钟延迟；超过 70% 变红。'),
     ),
   ]
