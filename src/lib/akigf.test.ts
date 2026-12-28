@@ -1,11 +1,11 @@
 /** AKIGF 导入导出、原始字段的保存。样本全部是合成的。 */
 import 'fake-indexeddb/auto'
-import { Ajv2020 } from 'ajv/dist/2020.js'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AkigfFile } from './akigf'
 import type { ExportFile } from './archive'
 import type { EfRawRecord } from './hg/endfield'
 import schema from './testing/akigf-v1.0.schema.json'
+import { createValidator } from './testing/akigf-validator'
 
 const efMeta = { generatedAt: '', pools: {}, items: { chr_0001_a: { n: '甲', r: 6 }, wpn_0001: { n: '剑', r: 5 } } }
 const akMeta = { version: '', generatedAt: '', upAvailable: false, chars: { char_1_a: { n: '阿', r: 6, p: 'X' } }, pools: {}, avatars: [] }
@@ -38,7 +38,8 @@ const { readLocalDataset } = await import('./cloud/dataset')
 const { db } = await import('./db')
 const { syncEndfield } = await import('./sync/endfield')
 
-const validate = new Ajv2020({ strict: false }).compile(schema)
+/** 标准自己的校验器：除了 Schema，还检查主键唯一和记录顺序 */
+const validate = createValidator(schema)
 const T = 1_790_000_000_000
 const EF = 'endfield:900'
 
@@ -67,7 +68,7 @@ const json = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 async function exported() {
   const result = await buildAkigf('test')
   const file = json(result.file)
-  expect(validate(file), JSON.stringify(validate.errors)).toBe(true)
+  expect(validate(JSON.stringify(result.file))).toBeUndefined()
   return { ...result, file }
 }
 const archive = (part: Partial<AkigfFile>) => ({ info: { format: 'AKIGF', version: 'v1.0', export_app: 'x', export_app_version: '1', export_timestamp: T }, ...part })
