@@ -268,7 +268,7 @@ function sync(scopes) {
   // 整理每天 0:01 由服务器的闹钟执行；26 小时没有执行就是出问题了
   const rolled = get('sync-meta', 'rolled')
   const late = rolled && Date.now() - rolled > 26 * 3_600_000
-  const health = el('p', { className: late ? 'error' : 'muted', textContent: rolled ? `上次每日整理：${time(rolled)}${late ? '。超过一天没有整理，每日闹钟可能停了；格子不会丢，恢复后会补算' : ''}` : '还没有执行过每日整理（每天 0:01）' })
+  const health = el('p', { className: late ? 'error' : 'muted', textContent: rolled ? `上次每日整理：${time(rolled)}${late ? '。超过一天没有整理，每日闹钟可能停了。下面的数字照常实时计算，不受影响，但过期的明细不会合并和清理' : ''}` : '还没有执行过每日整理（每天 0:01）。没整理的数字会直接从明细算，不影响查看' })
   // 旧版服务器没有 keyed，不提醒
   const unkeyed = scopes['sync-meta']?.keyed === 0
   return [

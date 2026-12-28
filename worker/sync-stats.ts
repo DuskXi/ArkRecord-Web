@@ -150,16 +150,30 @@ const accountsIn = (sql: SqlLike, game: string, from: string, to: string) => acc
 
 const monthStart = (day: string) => `${day.slice(0, 7)}-01`
 
+/**
+ * 还没有存成数字的日子和月份，直接从每天的格子算：日子或月份 → 账号数。
+ * 格子只在整理时删，而整理会先把数字存好，所以没存的一定还能算出来。from：只要这一天以后的日子（月份不受限制）
+ */
+function unsaved(sql: SqlLike, today: string, from = ''): { scope: string; game: string; accounts: number; over: boolean }[] {
+  const saved = (scope: string, game: string) => sql.exec('SELECT 1 FROM counters WHERE scope = ? AND key = ?', scope, `accounts:${game}`).toArray().length > 0
+  const out: ReturnType<typeof unsaved> = []
+  const months = new Set<string>()
+  for (const row of sql.exec("SELECT start, game FROM sync_cells WHERE tier = 'day' AND start <= ?", today).toArray()) {
+    const [day, game] = [String(row.start), String(row.game)]
+    if (day >= from && !saved(`sync-day:${day}`, game)) out.push({ scope: `sync-day:${day}`, game, accounts: accountsIn(sql, game, day, addDays(day, 1)), over: day < today })
+    const month = monthStart(day)
+    const scope = `sync-month:${month.slice(0, 7)}`
+    if (months.has(`${scope} ${game}`)) continue
+    months.add(`${scope} ${game}`)
+    const next = monthStart(addDays(month, 31))
+    if (!saved(scope, game)) out.push({ scope, game, accounts: accountsIn(sql, game, month, next), over: next <= today })
+  }
+  return out
+}
+
 /** 把过完的日子、过完的月份存成数字，删掉过期的格子。只由每天零点过后的闹钟执行（stats.ts 的 alarm），处理请求时不做；哪天的闹钟没跑成，下一次会一起补上 */
 export function rollSync(sql: SqlLike, today: string): void {
-  const saved = (scope: string, game: string) => sql.exec('SELECT 1 FROM counters WHERE scope = ? AND key = ?', scope, `accounts:${game}`).toArray().length > 0
-  for (const row of sql.exec("SELECT start, game FROM sync_cells WHERE tier = 'day' AND start < ?", today).toArray()) {
-    const [day, game] = [String(row.start), String(row.game)]
-    if (!saved(`sync-day:${day}`, game)) save(sql, `sync-day:${day}`, `accounts:${game}`, accountsIn(sql, game, day, addDays(day, 1)))
-    const month = monthStart(day)
-    const next = monthStart(addDays(month, 31))
-    if (next <= today && !saved(`sync-month:${month.slice(0, 7)}`, game)) save(sql, `sync-month:${month.slice(0, 7)}`, `accounts:${game}`, accountsIn(sql, game, month, next))
-  }
+  for (const { scope, game, accounts, over } of unsaved(sql, today)) if (over) save(sql, scope, `accounts:${game}`, accounts)
   demote(sql, today)
 }
 
@@ -204,11 +218,12 @@ export function recordSync(sql: SqlLike, record: SyncRecord, today: string): voi
   store(sql, 'day', today, record.game, cells)
 }
 
-/** 今天、这个月到现在为止的数字（过完的在 counters 里）。不返回格子 */
-export function liveSync(sql: SqlLike, today: string): Record<string, Record<string, number>> {
-  const tomorrow = addDays(today, 1)
-  const since = (from: string) => Object.fromEntries(SYNC_GAMES.map((game) => [`accounts:${game}`, accountsIn(sql, game, from, tomorrow)]))
-  return { [`sync-day:${today}`]: since(today), [`sync-month:${today.slice(0, 7)}`]: since(monthStart(today)) }
+/** 还没有整理的数字，当场算出来：今天、这个月，以及闹钟没跑成时漏掉的日子（整理过的在 counters 里）。不返回格子 */
+export function liveSync(sql: SqlLike, today: string, since = ''): Record<string, Record<string, number>> {
+  const zero = () => Object.fromEntries(SYNC_GAMES.map((game) => [`accounts:${game}`, 0]))
+  const out: Record<string, Record<string, number>> = { [`sync-day:${today}`]: zero(), [`sync-month:${today.slice(0, 7)}`]: zero() }
+  for (const { scope, game, accounts } of unsaved(sql, today, since)) (out[scope] ??= {})[`accounts:${game}`] = accounts
+  return out
 }
 
 // ───────────── 按期统计和流失：口径在查询时定 ─────────────

@@ -107,7 +107,7 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
 /** 全部计数器（作者查看历史用）：范围 → 名称 → 数值。只有总数，没有任何个人的记录；同步统计的格子（sync-stats.ts）不在里面。
  * since：只要这一天以后的每日数字（总数和每月的照常返回）。管理工具自动刷新时用，免得反复读全部历史，超过免费额度 */
 export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<string, Record<string, number>> {
-  const out = liveSync(sql, cnDay(now))
+  const out = liveSync(sql, cnDay(now), since)
   const rows = since
     ? ['all', 'sync-meta', 'month:', 'sync-month:', `day:${since}`, `sync-day:${since}`].flatMap((from) =>
         sql.exec('SELECT scope, key, value FROM counters WHERE scope >= ? AND scope < ?', from, `${from.replace(/\d.*$/, '')}~`).toArray(),
