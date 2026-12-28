@@ -13,6 +13,7 @@
     "dev": "vite",
     "build": "node scripts/sync-gamedata.mjs && vue-tsc -b && vite build",
     "preview": "vite preview",
+    "check:akigf": "node scripts/check-akigf.mjs",
     "gamedata": "node scripts/sync-gamedata.mjs",
     "typecheck": "vue-tsc -b",
     "lint": "oxlint",

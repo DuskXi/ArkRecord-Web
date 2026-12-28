@@ -34,4 +34,6 @@
 ## 跟进标准
 
 `src/lib/testing/akigf-v1.0.schema.json` 是标准仓库（[AKIGF/AKIGF](https://github.com/AKIGF/AKIGF)，MIT 许可）的 JSON Schema 原件，测试用它检查我们的导出结果。标准更新时替换它再跑测试。
-记录顺序、主键唯一这些 Schema 管不到的规则，可以用标准的[在线校验](https://akigf.org/guide/validate)检查（在浏览器里完成，不上传）。
+同目录的 `akigf-validator.ts` 是标准的参考校验器（[AKIGF/SchemaVerify](https://github.com/AKIGF/SchemaVerify)，MIT 许可），另外检查主键唯一和记录顺序。
+
+在本机校验一份档案（不联网）：`npm run check:akigf -- 文件路径`。生成一份虚构的档案用来测试导入：`node scripts/fake-akigf.mjs 输出路径`。
