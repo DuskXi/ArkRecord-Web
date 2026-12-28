@@ -214,6 +214,39 @@ function stats(scopes) {
   ]
 }
 
+/** 统计口径：一期几天、从哪天切、连续几期没来算流失。改了马上重新算，服务器上的数据不变 */
+const standard = { length: 14, missed: 2, end: '' }
+const churnBody = el('div')
+const churnCard = card('按期统计和流失', churnControls(), churnBody)
+
+function churnControls() {
+  const option = (key, label, values, unit) => {
+    const select = el('select', { ariaLabel: label }, ...values.map((v) => el('option', { value: v, textContent: `${v} ${unit}`, selected: v === standard[key] })))
+    select.addEventListener('change', () => {
+      standard[key] = Number(select.value)
+      void load('churn')
+    })
+    return el('label', {}, `${label} `, select)
+  }
+  const end = el('input', { type: 'date', ariaLabel: '从哪天切' })
+  end.addEventListener('change', () => {
+    standard.end = end.value
+    void load('churn')
+  })
+  return el('div', { className: 'row' }, option('length', '一期', [1, 7, 14, 21, 28], '天'), option('missed', '连续', [1, 2, 3], '期没来算流失'), el('label', {}, '从这天往前切 ', end), note('留空是到昨天为止；填新卡池开放的日子，就能对齐卡池。'))
+}
+
+const goneText = (r) => (r.gone === undefined ? '—' : `${r.gone}（${Math.round((r.gone / Math.max(r.accounts, 1)) * 100)}%）`)
+const dayBefore = (day) => new Date(Date.parse(day) - 86_400_000).toISOString().slice(0, 10)
+
+function renderChurn(data) {
+  const list = (title, rows) =>
+    rows.length
+      ? [el('h2', { textContent: title }), table(['日期', '账号', '同步次数', '用过 1 天', '2–5 天', '6 天以上', '新来的', '之后流失'], rows.map((r) => [`${r.from} – ${dayBefore(r.to)}`, r.accounts, r.times, r.days1, r.days2, r.days6, r.fresh ?? '—', goneText(r)]))]
+      : [note(`${title}：还没有完整的一期。`)]
+  churnBody.replaceChildren(...list('明日方舟', data.arknights ?? []), ...list('终末地', data.endfield ?? []), note('“新来的”是前一期没来过的；“之后流失”是后面连续几期都没再来的，要等那几期过完才知道，所以显示“—”。人少时误差比较大。'))
+}
+
 /** 同步统计（worker/sync-stats.ts）：和统计页是同一次请求拿到的数据 */
 function sync(scopes) {
   const pick = (prefix) => Object.keys(scopes).filter((k) => k.startsWith(prefix)).map((k) => k.slice(prefix.length)).toSorted()
@@ -229,11 +262,7 @@ function sync(scopes) {
   const today = days.at(-1)
   if (!today) return [note('还没有数据：这个网站还没有部署同步统计，或者部署之后还没有人同步。')]
   const rate = today.ok + today.error ? `${((today.ok / (today.ok + today.error)) * 100).toFixed(1)}%` : '—'
-  const periods = pick('sync-period:').toReversed().map((first) => {
-    const n = (key) => scopes[`sync-period:${first}`]?.[key]
-    const pair = (key) => ['arknights', 'endfield'].map((g) => n(`${key}:${g}`) ?? '—').join(' / ')
-    return [first, pair('accounts'), pair('times'), pair('days1'), pair('days2'), pair('days6'), pair('kept'), pair('gone')]
-  })
+  const months = pick('sync-month:').toReversed().map((m) => [m, get(`sync-month:${m}`, 'accounts:arknights'), get(`sync-month:${m}`, 'accounts:endfield')])
   return [
     tiles([
       ['今天的账号（方舟）', today.ak],
@@ -243,9 +272,10 @@ function sync(scopes) {
       ['今天接口成功率', rate],
     ]),
     card('每天的账号数：深色是方舟，浅色是终末地', chart(days, '每天同步的账号数')),
-    card('每两周一期（方舟 / 终末地）', table(['开始', '账号', '同步次数', '用过 1 天', '2–5 天', '6 天以上', '上期也来过', '连续两期没来'], periods)),
+    churnCard,
+    card('每月去重的账号', table(['月份', '方舟', '终末地'], months)),
     card('每天', table(['日期', '方舟账号', '方舟同步', '终末地账号', '终末地同步', '接口成功', '登录过期', '出错'], days.toReversed().map((d) => [d.day, d.ak, d.akTimes, d.ef, d.efTimes, d.ok, d.expired, d.error]))),
-    note('账号数是估算的：120 个左右误差约 ±4，300 个约 ±10。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。最上面一期还没结束；上期留存要在一期结束后才算，不到 50 个账号的一期不留明细，它和下一期的留存显示“—”。桌面版直接连接鹰角，不在里面。'),
+    note('账号数是估算的：120 个左右误差约 ±4，300 个约 ±10。一次同步会调用 3 个接口（授权、确认 UID、进入游戏），“接口成功”按接口次数算；成功率不算登录过期。桌面版直接连接鹰角，不在里面。'),
   ]
 }
 
@@ -340,7 +370,7 @@ let round = 0
 
 function reset() {
   round++
-  pages = { stats: {}, feedback: {}, cloudflare: {} }
+  pages = { stats: {}, churn: {}, feedback: {}, cloudflare: {} }
   cards.clear()
   $('content').replaceChildren()
   $('message').textContent = ''
@@ -361,6 +391,13 @@ async function load(view) {
   try {
     // 流量的数据由 onCloudflare 一批批送来
     if (name === 'cloudflare') await admin.cloudflare()
+    else if (name === 'churn') {
+      const query = JSON.stringify(standard)
+      const data = await call('GET', `churn?length=${standard.length}&missed=${standard.missed}${standard.end ? `&end=${standard.end}` : ''}`)
+      if (mine === round) renderChurn(data)
+      // 读的过程中又改了口径：再读一次
+      if (query !== JSON.stringify(standard)) setTimeout(() => void load('churn'))
+    }
     else update(name, mine, await call('GET', name))
     page.error = ''
   } catch (error) {
@@ -426,6 +463,7 @@ for (const b of document.querySelectorAll('[data-tab]')) {
     tab = b.dataset.tab
     render()
     void load(tab)
+    if (tab === 'sync') void load('churn')
   })
 }
 await refreshState()

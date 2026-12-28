@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import worker from './index'
 import type { Env } from './proxy'
 import { initSchema, readHistory, type SqlLike, UsageStats } from './stats'
-import { CELLS, cellOf, estimate, initSyncSchema, outcomeOf, parseSyncRecord, periodOf, recordSync, rollSync, type SyncGame } from './sync-stats'
+import { CELLS, cellOf, churn, estimate, initSyncSchema, outcomeOf, parseChurn, parseSyncRecord, recordSync, rollSync, type SyncGame } from './sync-stats'
 
 function memorySql(): SqlLike {
   const db = new DatabaseSync(':memory:')
@@ -26,8 +26,14 @@ const setup = () => {
 const rows = (sql: SqlLike, table: string) => sql.exec(`SELECT * FROM ${table}`).toArray()
 const hit = (sql: SqlLike, cell: number, day: string, game: SyncGame = 'arknights') => recordSync(sql, { step: 'verify', outcome: 'ok', game, cell }, day)
 const at = (day: string) => Date.parse(`${day}T12:00:00+08:00`)
-/** 2026-12-31 是一期的第一天，每期 14 天 */
-const [P1, P2, P3, P4] = ['2026-12-31', '2027-01-14', '2027-01-28', '2027-02-11'] as const
+const P1 = '2026-12-31'
+/** P1 之后第 n 天 */
+const day = (n: number) => new Date(Date.parse(`${P1}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
+/** 换算成账号数后比格子数略多 */
+const near = (value: number | undefined, cells: number) => {
+  expect(value).toBeGreaterThanOrEqual(cells - 1)
+  expect(value).toBeLessThanOrEqual(cells * 1.25 + 1)
+}
 
 describe('格子', () => {
   it('同一个 UID 总在同一格，两个游戏不一样；几万个 UID 落在同一格，没法反推', async () => {
@@ -49,10 +55,6 @@ describe('格子', () => {
     }
     expect(Number.isFinite(estimate(CELLS))).toBe(true)
   })
-
-  it('每期 14 天', () => {
-    expect([periodOf(P1), periodOf('2027-01-13'), periodOf(P2)]).toEqual([P1, P1, P2])
-  })
 })
 
 describe('请求的结果：HTTP 状态码和正文里的错误码都要看', () => {
@@ -70,17 +72,18 @@ describe('请求的结果：HTTP 状态码和正文里的错误码都要看', ()
 })
 
 describe('存储', () => {
-  it('同一天多次同步只算一个账号，次数照记；第二天删掉当天的格子，只留数字', () => {
+  it('同一天多次同步只算一个账号，次数照记', () => {
     const sql = setup()
     hit(sql, 7, P1)
     hit(sql, 7, P1)
     hit(sql, 8, P1, 'endfield')
-    expect(readHistory(sql, at(P1))).toMatchObject({ [`sync-day:${P1}`]: { 'accounts:arknights': 1, 'accounts:endfield': 1, 'verify:ok': 3 } })
-    hit(sql, 7, '2027-01-01')
-    expect(rows(sql, 'sync_day')).toEqual([{ day: '2027-01-01', game: 'arknights', cell: 7 }])
-    expect(readHistory(sql, at('2027-01-01'))).toMatchObject({
-      [`sync-day:${P1}`]: { 'accounts:arknights': 1, 'accounts:endfield': 1 },
-      [`sync-period:${P1}`]: { 'accounts:arknights': 1, 'times:arknights': 3, 'days2:arknights': 1 },
+    hit(sql, 7, day(1))
+    expect(rows(sql, 'sync_cells')).toContainEqual({ day: P1, game: 'arknights', cell: 7, times: 2 })
+    expect(readHistory(sql, at(day(1)))).toMatchObject({
+      [`sync-day:${P1}`]: { 'accounts:arknights': 1, 'accounts:endfield': 1, 'verify:ok': 3 },
+      [`sync-day:${day(1)}`]: { 'accounts:arknights': 1, 'accounts:endfield': 0 },
+      'sync-month:2026-12': { 'accounts:arknights': 1 },
+      'sync-month:2027-01': { 'accounts:arknights': 1, 'accounts:endfield': 0 },
     })
   })
 
@@ -88,50 +91,75 @@ describe('存储', () => {
     const sql = setup()
     recordSync(sql, { step: 'verify', outcome: 'expired', game: 'arknights', cell: 3 }, P1)
     recordSync(sql, { step: 'login', outcome: 'error' }, P1)
-    expect(rows(sql, 'sync_day')).toEqual([])
+    expect(rows(sql, 'sync_cells')).toEqual([])
     expect(readHistory(sql, at(P1))[`sync-day:${P1}`]).toMatchObject({ 'verify:expired': 1, 'login:error': 1, 'accounts:arknights': 0 })
   })
 
-  it('过一期算留存，连续两期没来算流失；格子最多留 3 期', () => {
+  it('格子保留 91 天，之后每天、每月的账号数还在', () => {
     const sql = setup()
-    const range = (from: number, to: number, day: string) => {
-      for (let c = from; c < to; c++) hit(sql, c, day)
-    }
-    range(0, 100, P1)
-    range(40, 140, P2)
-    range(60, 160, P3)
-    range(0, 1, P4)
-    const history = readHistory(sql, at(P4))
-    expect(history[`sync-period:${P1}`]).not.toHaveProperty('kept:arknights')
-    // P1 和 P2 都来过的是 60 格，P2 和 P3 是 80 格；换算后略多
-    expect(history[`sync-period:${P2}`]!['kept:arknights']).toBeGreaterThanOrEqual(58)
-    expect(history[`sync-period:${P2}`]!['kept:arknights']).toBeLessThanOrEqual(74)
-    // P1 来过、P2 和 P3 都没来的是 40 格
-    expect(history[`sync-period:${P3}`]!['gone:arknights']).toBeGreaterThanOrEqual(40)
-    expect(history[`sync-period:${P3}`]!['gone:arknights']).toBeLessThanOrEqual(62)
-    expect([...new Set(rows(sql, 'sync_period').map((r) => r.period))]).toEqual([P2, P3, P4])
-    // 再读一次不变，也不会重复计算
-    expect(readHistory(sql, at(P4))).toEqual(history)
+    for (let n = 0; n < 100; n++) hit(sql, n, day(n))
+    const today = day(100)
+    rollSync(sql, today)
+    const kept = rows(sql, 'sync_cells').map((r) => String(r.day))
+    expect([kept.length, kept.toSorted()[0]]).toEqual([91, day(9)])
+    const history = readHistory(sql, at(today))
+    expect(history[`sync-day:${P1}`]).toMatchObject({ 'accounts:arknights': 1 })
+    near(history['sync-month:2027-01']!['accounts:arknights'], 31)
+    expect(readHistory(sql, at(today))).toEqual(history)
   })
 
-  it('不到 50 个账号的那一期，结束后格子也删掉', () => {
+  it('同一份数据，换个口径就能重新算流失', () => {
     const sql = setup()
-    for (let c = 0; c < 30; c++) hit(sql, c, P1)
-    rollSync(sql, P2)
-    expect(rows(sql, 'sync_period')).toEqual([])
-    expect(readHistory(sql, at(P2))[`sync-period:${P1}`]!['accounts:arknights']).toBe(31)
+    const range = (from: number, to: number, n: number) => {
+      for (let c = from; c < to; c++) hit(sql, c, day(n))
+    }
+    // 0–19 只在第 0 天来过；20–39 第 0、16 天；40–59 第 0、30 天；60–79 第 20 天才来
+    range(0, 60, 0)
+    range(20, 40, 16)
+    range(60, 80, 20)
+    range(40, 60, 30)
+    const today = day(42)
+    const first = (length: number, missed: number, end = today) => churn(sql, today, { length, missed, end }).arknights!.at(-1)!
+    // 一期 14 天、一期没来：60 个里只有 20–39 来过下一期
+    expect([first(14, 1).from, first(14, 1).to]).toEqual([P1, day(14)])
+    near(first(14, 1).accounts, 60)
+    near(first(14, 1).gone, 40)
+    // 连续两期没来：40–59 后来回来了，不算
+    near(first(14, 2).gone, 20)
+    // 第二期 40 个里有 20 个是新来的
+    const periods = churn(sql, today, { length: 14, missed: 1, end: today }).arknights!
+    near(periods[1]!.fresh, 20)
+    // 最后一期之后还没有完整的一期，不下结论；第一期之前没有数据，不知道谁是新来的
+    expect(periods[0]).not.toHaveProperty('gone')
+    expect(periods[2]).not.toHaveProperty('fresh')
+    // 换一个切法：从第 17 天切，20–39 第 16 天的那次就落进了第一期
+    const other = churn(sql, today, { length: 17, missed: 1, end: day(17) }).arknights![0]!
+    expect([other.from, other.to]).toEqual([P1, day(17)])
+    near(other.days2, 20)
+    near(other.gone, 40)
+    expect(churn(sql, today, { length: 14, missed: 1, end: today }).endfield).toEqual([])
+  })
+
+  it('查询口径：放不进 91 天的、日期不对的不接受', () => {
+    const today = day(42)
+    const ok = parseChurn(new URLSearchParams('length=14&missed=2'), today)
+    expect(ok).toEqual({ length: 14, missed: 2, end: today })
+    expect(parseChurn(new URLSearchParams(`length=1&missed=1&end=${P1}`), today)).toMatchObject({ end: P1 })
+    for (const bad of ['', 'length=14', 'length=0&missed=1', 'length=30&missed=3', 'length=1.5&missed=1', 'length=-1&missed=-20', `length=1&missed=1&end=${day(43)}`, 'length=1&missed=1&end=2027-02-30', 'length=1&missed=1&end=x']) {
+      expect(parseChurn(new URLSearchParams(bad), today), bad).toBeNull()
+    }
   })
 
   it('读取接口不返回格子；内部接口只收规定的内容', () => {
     const sql = setup()
     hit(sql, 333, P1)
-    expect(JSON.stringify(readHistory(sql, at(P1)))).not.toContain('333')
+    expect(JSON.stringify([readHistory(sql, at(P1)), churn(sql, day(3), { length: 1, missed: 1, end: day(3) })])).not.toContain('333')
     for (const bad of [null, {}, { step: 'x', outcome: 'ok' }, { step: 'verify', outcome: 'ok', game: 'arknights' }, { step: 'verify', outcome: 'ok', game: 'arknights', cell: 512 }, { step: 'verify', outcome: 'ok', game: 'x', cell: 1 }]) {
       expect(parseSyncRecord(bad)).toBeNull()
     }
     // 多余的字段（比如 UID）不会带进去
     expect(parseSyncRecord({ step: 'verify', outcome: 'ok', game: 'arknights', cell: 1, uid: '1' })).toEqual({ step: 'verify', outcome: 'ok', game: 'arknights', cell: 1 })
-    expect(readFileSync('worker/sync-stats.ts', 'utf8').match(/CREATE TABLE[^)]*\)/g)).toHaveLength(2)
+    expect(readFileSync('worker/sync-stats.ts', 'utf8').match(/CREATE TABLE[^)]*\)/g)).toHaveLength(1)
   })
 })
 
@@ -180,7 +208,7 @@ describe('接在转发后面', () => {
     expect(bodies.map((b) => JSON.parse(b) as unknown)).toEqual([{ step: 'verify', outcome: 'ok', game: 'endfield', cell: await cellOf('endfield', UID) }])
     for (const secret of [UID, 'SECRET']) {
       expect(bodies.join()).not.toContain(secret)
-      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_day'), ...rows(sql, 'sync_period')])).not.toContain(secret)
+      expect(JSON.stringify([...rows(sql, 'counters'), ...rows(sql, 'sync_cells')])).not.toContain(secret)
     }
     // 游戏名不发给鹰角
     expect(upstream.mock.calls[0]![1].body).toBe(JSON.stringify(body))

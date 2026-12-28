@@ -1,6 +1,6 @@
 /**
  * 端到端检查：npm run smoke。用虚拟的安全密钥，在本机跑 Worker（wrangler dev），走一遍登记、登录、看统计、回复反馈、退出。
- * 不连接线上网站，不碰真的安全密钥。需要先在仓库根目录 npm ci。
+ * 不连接线上网站，不碰真的安全密钥；会向鹰角的授权接口发一次无效的假 token，用来产生同步统计。需要先在仓库根目录 npm ci。
  */
 import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
@@ -81,7 +81,15 @@ async function run() {
   check('界面拿不到会话令牌', !(await js("window.admin.state('production').then(JSON.stringify)")).includes('token'))
 
   await js("document.querySelector('[data-tab=sync]').click()")
-  check('同步页能打开', await until('同步页', () => js("/每两周一期|还没有数据/.test(document.getElementById('content').textContent)")))
+  const synced = await fetch(`${BASE}/api/hg/as/user/oauth2/v2/grant`, { method: 'POST', headers: own, body: JSON.stringify({ body: { token: 'x' } }) }).then((r) => r.status, () => 0)
+  if (synced) {
+    // 上游拒绝假 token 也会记一次结果，同步页就有内容了
+    await js("document.getElementById('refresh').click()")
+    check('同步页能打开，流失能换口径', await until('同步页', () => js("/还没有完整的一期/.test(document.getElementById('content').textContent)")))
+    await js("{ const s = document.querySelector('#content select'); s.value = '7'; s.dispatchEvent(new Event('change')) }")
+    await until('重新计算', async () => /\d 更新/.test(await js("document.getElementById('message').textContent")))
+    check('换口径后没有报错', !(await js("document.getElementById('message').className")).includes('error'))
+  }
   await js("document.querySelector('[data-tab=feedback]').click()")
   await until('反馈列表', () => js("document.querySelectorAll('article').length === 1"))
   check('反馈按纯文本显示', (await js("document.querySelector('article .body').textContent")) === text && (await js("document.querySelectorAll('#content img').length")) === 0)

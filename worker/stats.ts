@@ -13,7 +13,7 @@
  * 用户可以在网站的“关于”页关闭统计。
  */
 
-import { initSyncSchema, liveSync, parseSyncRecord, recordSync, rollSync } from './sync-stats'
+import { churn, hasCells, initSyncSchema, liveSync, parseChurn, parseSyncRecord, recordSync, rollSync } from './sync-stats'
 
 export const STATS_PREFIX = '/api/stats/'
 export const GAMES = ['arknights', 'endfield'] as const
@@ -128,9 +128,10 @@ export class UsageStats {
     initSyncSchema(this.sql)
   }
 
-  /** 北京时间零点过后执行：即使之后没有人访问，前一天的格子也会按时删掉 */
+  /** 北京时间零点过后执行：即使没有人访问，过期的格子也会按时删掉 */
   async alarm(): Promise<void> {
     rollSync(this.sql, cnDay(Date.now()))
+    if (hasCells(this.sql)) await this.rollAtMidnight()
   }
 
   private async rollAtMidnight(): Promise<void> {
@@ -156,6 +157,11 @@ export class UsageStats {
     }
     // 只有登录过的作者能读（admin.ts）：全部计数器，按天、按月的历史也在内
     if (request.method === 'GET' && pathname === '/history') return Response.json(readHistory(this.sql))
+    if (request.method === 'GET' && pathname === '/churn') {
+      const today = cnDay(Date.now())
+      const query = parseChurn(new URL(request.url).searchParams, today)
+      return query ? Response.json(churn(this.sql, today, query)) : new Response(null, { status: 400 })
+    }
     if (request.method === 'GET' && pathname === '/summary') return Response.json(readSummary(this.sql))
     return new Response(null, { status: 404 })
   }

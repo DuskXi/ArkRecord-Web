@@ -250,6 +250,8 @@ export async function handleAdmin(request: Request, env: AdminEnv, url: URL, all
 
   if (route === 'POST logout') return relay(await gate('logout', {}))
   if (route === 'GET stats') return relay(await stub(env.STATS).fetch('https://internal/history'))
+  // 统计口径（一期几天、从哪天切、连续几期没来算流失）由查询参数给出，在存储里算好再返回
+  if (route === 'GET churn') return relay(await stub(env.STATS).fetch(`https://internal/churn${url.search}`))
   if (route === 'GET feedback') return relay(await stub(feedback).fetch('https://internal/list'))
   if (route === 'POST feedback') return relay(await stub(feedback).fetch('https://internal/reply', { method: 'POST', body: JSON.stringify(body) }))
   return fail(404, 'not_found')

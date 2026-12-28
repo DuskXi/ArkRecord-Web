@@ -1,34 +1,30 @@
 /**
- * 从鹰角同步记录的统计：每天同步成功、失败多少次，大约有多少个账号在用、过一期还剩多少。
+ * 从鹰角同步记录的统计：每天同步成功、失败多少次，大约有多少个账号在用、有多少不再来。
  * 维护者 2026-12-28 决定；论证见 SECURITY.md 的“同步统计”。这是转发接口唯一会留下的东西。
  *
  * 账号数用“只留格子”的办法估算，不保存 UID，也不保存能还原出 UID 的东西：
  *   1. 鹰角确认这个 UID 属于请求的人之后，算 SHA-256(游戏 + UID)，只留 9 个二进制位，得到 0–511 的一个格子号，其余全部丢掉。
  *      几亿个可能的 UID 落在 512 个格子里，每格对应上百万个，没有任何办法（包括我们自己）从格子号算回 UID；
- *   2. 每格只记这一期活跃了几天、同步了几次，不记具体时间、IP、token；两个游戏分开记，不关联。
- *      就算有人把某一格和某个人对上，能知道的也只是这个人多久用一次本站；
- *   3. 当天的格子第二天就删，只留估算出的账号数；按期（两周）的格子最多留 3 期，
- *      估算不到 MIN_KEEP 个账号的那一期，结束后也删（人太少时，格子更容易说明问题）；
+ *   2. 每格每天只记一个次数，不记时间、IP、token；两个游戏分开记，不关联。
+ *      就算有人把某一格和某个人对上，能知道的也只是这个人哪天用过本站、同步了几次；
+ *   3. 格子保留 KEEP_DAYS 天，之后只剩每天、每月的账号数；
  *   4. 任何接口都只返回算好的数字，不返回格子。
  * 不同的账号会落在同一格，所以按空格的比例换算（linear counting）：512 格时 120 个账号的误差约 ±4，300 个约 ±10。
+ *
+ * 只存原始的“哪天、哪格、几次”，不把统计口径写死在存储里：一期几天、从哪天切、连续几期没来算流失，都在查询时定（churn）。
  */
 import { type SqlLike } from './stats'
 
 export const SYNC_GAMES = ['arknights', 'endfield'] as const
 export type SyncGame = (typeof SYNC_GAMES)[number]
 export const CELLS = 512
-export const MIN_KEEP = 50
-/** 一期的天数：明日方舟、终末地的卡池大约两周换一次。固定长度，不跟着实际卡池 */
-export const PERIOD_DAYS = 14
-/** 除了正在进行的这一期，再留两期，才能算“连续两期没来” */
-const KEEP_PERIODS = 2
+/** 格子保留多久：13 周。鹰角的记录只能查 90 天，更久没来的账号，记录中间会断档 */
+export const KEEP_DAYS = 91
 const DAY = 86_400_000
 
 const dayNumber = (day: string) => Date.parse(`${day}T00:00:00Z`) / DAY
 const dayText = (n: number) => new Date(n * DAY).toISOString().slice(0, 10)
-/** 这一天所在的那一期的第一天。1970-01-01 是星期四，整除后每期都从星期四开始 */
-export const periodOf = (day: string) => dayText(Math.floor(dayNumber(day) / PERIOD_DAYS) * PERIOD_DAYS)
-const earlier = (period: string, n: number) => dayText(dayNumber(period) - n * PERIOD_DAYS)
+const addDays = (day: string, n: number) => dayText(dayNumber(day) + n)
 
 /** UID → 格子号。在 Worker 里算完，UID 就不再往下传 */
 export async function cellOf(game: SyncGame, uid: string): Promise<number> {
@@ -92,91 +88,115 @@ export function parseSyncRecord(body: unknown): SyncRecord | null {
 // ───────────── 存储（在 stats.ts 的 UsageStats 里） ─────────────
 
 export function initSyncSchema(sql: SqlLike): void {
-  // 今天有哪些格子；每一期有哪些格子、各活跃几天、同步几次。没有别的列
-  sql.exec('CREATE TABLE IF NOT EXISTS sync_day (day TEXT NOT NULL, game TEXT NOT NULL, cell INTEGER NOT NULL, PRIMARY KEY (day, game, cell))')
-  sql.exec('CREATE TABLE IF NOT EXISTS sync_period (period TEXT NOT NULL, game TEXT NOT NULL, cell INTEGER NOT NULL, days INTEGER NOT NULL, times INTEGER NOT NULL, PRIMARY KEY (period, game, cell))')
+  // 哪天、哪个游戏、哪一格、同步了几次。没有别的列
+  sql.exec('CREATE TABLE IF NOT EXISTS sync_cells (day TEXT NOT NULL, game TEXT NOT NULL, cell INTEGER NOT NULL, times INTEGER NOT NULL, PRIMARY KEY (day, game, cell))')
 }
 
 const bump = (sql: SqlLike, scope: string, key: string) =>
   sql.exec('INSERT INTO counters (scope, key, value) VALUES (?, ?, 1) ON CONFLICT (scope, key) DO UPDATE SET value = value + 1', scope, key)
 const save = (sql: SqlLike, scope: string, key: string, value: number) =>
   sql.exec('INSERT INTO counters (scope, key, value) VALUES (?, ?, ?) ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value', scope, key, value)
-const countDay = (sql: SqlLike, day: string, game: string) =>
-  Number(sql.exec('SELECT COUNT(*) AS n FROM sync_day WHERE day = ? AND game = ?', day, game).toArray()[0]!.n)
-/** 这几期里任意一期有人的格子数 */
-const union = (sql: SqlLike, game: string, periods: [string, string?, string?]) =>
-  Number(
-    sql
-      .exec('SELECT COUNT(DISTINCT cell) AS n FROM sync_period WHERE game = ? AND period IN (?, ?, ?)', game, periods[0], periods[1] ?? '', periods[2] ?? '')
-      .toArray()[0]!.n,
-  )
+/** 一段日子里（不含 to 那天）大约有多少个不同的账号 */
+const accountsIn = (sql: SqlLike, game: string, from: string, to: string) =>
+  estimate(Number(sql.exec('SELECT COUNT(DISTINCT cell) AS n FROM sync_cells WHERE game = ? AND day >= ? AND day < ?', game, from, to).toArray()[0]!.n))
 
-/** 一期的账号数、总同步次数，和活跃 1 天、2–5 天、6 天以上的各多少（按格子的比例分摊，只反映整体分布） */
-function periodNumbers(sql: SqlLike, period: string, game: string) {
-  const cells = sql.exec('SELECT days, times FROM sync_period WHERE period = ? AND game = ?', period, game).toArray()
-  const accounts = estimate(cells.length)
-  const share = (test: (days: number) => boolean) => Math.round((cells.filter((r) => test(Number(r.days))).length / Math.max(cells.length, 1)) * accounts)
-  return { accounts, times: cells.reduce((n, r) => n + Number(r.times), 0), days1: share((d) => d === 1), days2: share((d) => d >= 2 && d <= 5), days6: share((d) => d >= 6) }
-}
+const monthStart = (day: string) => `${day.slice(0, 7)}-01`
 
-function closePeriod(sql: SqlLike, period: string, game: string): void {
-  const scope = `sync-period:${period}`
-  const numbers = periodNumbers(sql, period, game)
-  for (const [key, value] of Object.entries(numbers)) save(sql, scope, `${key}:${game}`, value)
-
-  const [last, before] = [earlier(period, 1), earlier(period, 2)]
-  const had = (p: string) => union(sql, game, [p]) > 0
-  if (numbers.accounts >= MIN_KEEP && had(last)) {
-    // 两期都来过的 = 上期 + 本期 − 至少来过一期的
-    const kept = estimate(union(sql, game, [last])) + numbers.accounts - estimate(union(sql, game, [last, period]))
-    save(sql, scope, `kept:${game}`, Math.max(0, kept))
-    if (had(before)) {
-      // 前两期来过、之后连续两期都没来
-      save(sql, scope, `gone:${game}`, Math.max(0, estimate(union(sql, game, [before, last, period])) - estimate(union(sql, game, [last, period]))))
-    }
-  }
-  if (numbers.accounts < MIN_KEEP) sql.exec('DELETE FROM sync_period WHERE period = ? AND game = ?', period, game)
-}
-
-/** 把过完的日子、过完的期算成数字，删掉不再需要的格子。每次记录、读取之前和每天零点过后都会执行 */
+/** 把过完的日子、过完的月份存成数字，删掉过期的格子。记录、读取之前和每天零点过后都会调用，每天只真正做一次 */
 export function rollSync(sql: SqlLike, today: string): void {
-  for (const r of sql.exec('SELECT DISTINCT day, game FROM sync_day WHERE day < ?', today).toArray()) {
-    save(sql, `sync-day:${String(r.day)}`, `accounts:${String(r.game)}`, estimate(countDay(sql, String(r.day), String(r.game))))
+  if (Number(sql.exec("SELECT value FROM counters WHERE scope = 'sync-meta' AND key = 'rolled'").toArray()[0]?.value) === dayNumber(today)) return
+  const saved = (scope: string, game: string) => sql.exec('SELECT 1 FROM counters WHERE scope = ? AND key = ?', scope, `accounts:${game}`).toArray().length > 0
+  for (const row of sql.exec('SELECT DISTINCT day, game FROM sync_cells WHERE day < ?', today).toArray()) {
+    const [day, game] = [String(row.day), String(row.game)]
+    if (!saved(`sync-day:${day}`, game)) save(sql, `sync-day:${day}`, `accounts:${game}`, accountsIn(sql, game, day, addDays(day, 1)))
+    const month = monthStart(day)
+    const next = monthStart(addDays(month, 31))
+    if (next <= today && !saved(`sync-month:${month.slice(0, 7)}`, game)) save(sql, `sync-month:${month.slice(0, 7)}`, `accounts:${game}`, accountsIn(sql, game, month, next))
   }
-  sql.exec('DELETE FROM sync_day WHERE day < ?', today)
-  const current = periodOf(today)
-  for (const r of sql.exec('SELECT DISTINCT period, game FROM sync_period WHERE period < ? ORDER BY period', current).toArray()) {
-    const [period, game] = [String(r.period), String(r.game)]
-    // 已经算过的期留着格子只是为了和后面的期比较
-    const closed = sql.exec('SELECT 1 FROM counters WHERE scope = ? AND key = ?', `sync-period:${period}`, `accounts:${game}`).toArray().length > 0
-    if (!closed) closePeriod(sql, period, game)
-  }
-  sql.exec('DELETE FROM sync_period WHERE period < ?', earlier(current, KEEP_PERIODS))
+  sql.exec('DELETE FROM sync_cells WHERE day < ?', addDays(today, -KEEP_DAYS))
+  save(sql, 'sync-meta', 'rolled', dayNumber(today))
 }
 
 export function recordSync(sql: SqlLike, record: SyncRecord, today: string): void {
   rollSync(sql, today)
   bump(sql, `sync-day:${today}`, `${record.step}:${record.outcome}`)
   if (record.game === undefined || record.cell === undefined || record.outcome !== 'ok') return
-  const { game, cell } = record
-  const seen = sql.exec('SELECT 1 FROM sync_day WHERE day = ? AND game = ? AND cell = ?', today, game, cell).toArray().length > 0
-  if (!seen) sql.exec('INSERT INTO sync_day (day, game, cell) VALUES (?, ?, ?)', today, game, cell)
-  sql.exec(
-    'INSERT INTO sync_period (period, game, cell, days, times) VALUES (?, ?, ?, 1, 1) ON CONFLICT (period, game, cell) DO UPDATE SET days = days + ?, times = times + 1',
-    periodOf(today),
-    game,
-    cell,
-    seen ? 0 : 1,
-  )
+  sql.exec('INSERT INTO sync_cells (day, game, cell, times) VALUES (?, ?, ?, 1) ON CONFLICT (day, game, cell) DO UPDATE SET times = times + 1', today, record.game, record.cell)
 }
 
-/** 今天和正在进行的这一期，到现在为止的数字（过完的在 counters 里）。不返回格子 */
+/** 还有没有要清理的格子：有就继续定每天的闹钟 */
+export const hasCells = (sql: SqlLike): boolean => sql.exec('SELECT 1 FROM sync_cells LIMIT 1').toArray().length > 0
+
+/** 今天、这个月到现在为止的数字（过完的在 counters 里）。不返回格子 */
 export function liveSync(sql: SqlLike, today: string): Record<string, Record<string, number>> {
-  const day: Record<string, number> = {}
-  const period: Record<string, number> = {}
+  const tomorrow = addDays(today, 1)
+  const since = (from: string) => Object.fromEntries(SYNC_GAMES.map((game) => [`accounts:${game}`, accountsIn(sql, game, from, tomorrow)]))
+  return { [`sync-day:${today}`]: since(today), [`sync-month:${today.slice(0, 7)}`]: since(monthStart(today)) }
+}
+
+// ───────────── 按期统计和流失：口径在查询时定 ─────────────
+
+export interface ChurnQuery {
+  /** 一期几天 */
+  length: number
+  /** 连续几期没来算流失 */
+  missed: number
+  /** 从哪天往前切（不含这天）；对齐卡池时填新卡池开放的日子 */
+  end: string
+}
+
+export interface PeriodRow {
+  from: string
+  /** 不含这天 */
+  to: string
+  accounts: number
+  times: number
+  /** 这一期里活跃 1 天、2–5 天、6 天以上的（按格子的比例分摊，只反映整体分布） */
+  days1: number
+  days2: number
+  days6: number
+  /** 前一期没来过的；更早的数据不够时没有 */
+  fresh?: number
+  /** 之后连续 missed 期都没来的；还没过完时没有 */
+  gone?: number
+}
+
+export function parseChurn(params: URLSearchParams, today: string): ChurnQuery | null {
+  const [length, missed] = [Number(params.get('length')), Number(params.get('missed'))]
+  const end = params.get('end') || today
+  if (!Number.isInteger(length) || !Number.isInteger(missed) || length < 1 || missed < 1 || length * (missed + 1) > KEEP_DAYS) return null
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(end) || Number.isNaN(dayNumber(end)) || dayText(dayNumber(end)) !== end || end > today) return null
+  return { length, missed, end }
+}
+
+/** 从 end 往前一期一期切，新的在前。只算完整的期：今天还没过完，不算在内；开始统计之前的也不算 */
+export function churn(sql: SqlLike, today: string, { length, missed, end }: ChurnQuery): Record<string, PeriodRow[]> {
+  rollSync(sql, today)
+  const out: Record<string, PeriodRow[]> = {}
   for (const game of SYNC_GAMES) {
-    day[`accounts:${game}`] = estimate(countDay(sql, today, game))
-    for (const [key, value] of Object.entries(periodNumbers(sql, periodOf(today), game))) period[`${key}:${game}`] = value
+    const first = sql.exec('SELECT MIN(day) AS day FROM sync_cells WHERE game = ?', game).toArray()[0]?.day
+    out[game] = []
+    if (typeof first !== 'string') continue
+    for (let to = end; addDays(to, -length) >= first; to = addDays(to, -length)) {
+      const from = addDays(to, -length)
+      const cells = sql.exec('SELECT COUNT(*) AS days, SUM(times) AS times FROM sync_cells WHERE game = ? AND day >= ? AND day < ? GROUP BY cell', game, from, to).toArray()
+      const accounts = estimate(cells.length)
+      const share = (test: (days: number) => boolean) => Math.round((cells.filter((c) => test(Number(c.days))).length / Math.max(cells.length, 1)) * accounts)
+      const row: PeriodRow = {
+        from,
+        to,
+        accounts,
+        times: cells.reduce((n, c) => n + Number(c.times), 0),
+        days1: share((d) => d === 1),
+        days2: share((d) => d >= 2 && d <= 5),
+        days6: share((d) => d >= 6),
+      }
+      const before = addDays(from, -length)
+      if (before >= first) row.fresh = Math.max(0, accountsIn(sql, game, before, to) - accountsIn(sql, game, before, from))
+      const until = addDays(to, missed * length)
+      if (until <= today) row.gone = Math.max(0, accountsIn(sql, game, from, until) - accountsIn(sql, game, to, until))
+      out[game].push(row)
+    }
   }
-  return { [`sync-day:${today}`]: day, [`sync-period:${periodOf(today)}`]: period }
+  return out
 }
