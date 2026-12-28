@@ -150,7 +150,7 @@ describe('安全密钥登录', () => {
 const namespace = (make: (state: DurableObjectState) => { fetch(r: Request): Promise<Response> }) => {
   const instances = new Map<string, { fetch(r: Request): Promise<Response> }>()
   const get = (name: string) => {
-    if (!instances.has(name)) instances.set(name, make({ storage: { sql: memorySql(), getAlarm: async () => 1 }, blockConcurrencyWhile: (run: () => Promise<unknown>) => run() } as unknown as DurableObjectState))
+    if (!instances.has(name)) instances.set(name, make({ storage: { sql: memorySql(), getAlarm: async () => Date.now() }, blockConcurrencyWhile: (run: () => Promise<unknown>) => run() } as unknown as DurableObjectState))
     return { fetch: (u: string, i?: RequestInit) => instances.get(name)!.fetch(new Request(u, i)) }
   }
   return { idFromName: (name: string) => name, get } as unknown as DurableObjectNamespace

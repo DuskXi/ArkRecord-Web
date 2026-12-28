@@ -258,6 +258,27 @@ describe('接在转发后面', () => {
     expect(rows(sql, 'sync_grid').some((r) => r.day === old)).toBe(false)
     expect(rows(sql, 'counters')).toContainEqual({ scope: `sync-day:${old}`, key: 'accounts:arknights', value: 1 })
     expect(alarms).toHaveLength(2)
+    const meta = rows(sql, 'counters').find((r) => r.scope === 'sync-meta')
+    expect(Math.abs(Number(meta!.value) - Date.now())).toBeLessThan(5000)
+  })
+
+  it('闹钟断了会自己接上：每次唤醒都核对，没有、早该响没响、定得太远都重新定；正常的不动', async () => {
+    const wake = async (current: number | null) => {
+      const set: number[] = []
+      let ready: Promise<unknown> = Promise.resolve()
+      const state = {
+        storage: { sql: memorySql(), getAlarm: async () => current, setAlarm: async (t: number) => void set.push(t) },
+        blockConcurrencyWhile: (run: () => Promise<unknown>) => (ready = run()),
+      }
+      expect(new UsageStats(state as unknown as DurableObjectState)).toBeDefined()
+      await ready
+      return set.length
+    }
+    const hour = 3_600_000
+    const now = Date.now()
+    expect([await wake(null), await wake(now - 2 * hour), await wake(now + 48 * hour)]).toEqual([1, 1, 1])
+    // 刚到点、平台正在触发的，和今晚的
+    expect([await wake(now - 60_000), await wake(now + 5 * hour), await wake(now + 24 * hour)]).toEqual([0, 0, 0])
   })
 
   it('鹰角没有确认 UID 时不算格子；旧版页面没有带游戏名，只记次数', async () => {

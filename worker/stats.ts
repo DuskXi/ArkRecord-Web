@@ -108,7 +108,7 @@ export function readSummary(sql: SqlLike, now = Date.now()): UsageSummary {
 export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<string, Record<string, number>> {
   const out = liveSync(sql, cnDay(now))
   const rows = since
-    ? ['all', 'month:', 'sync-month:', `day:${since}`, `sync-day:${since}`].flatMap((from) =>
+    ? ['all', 'sync-meta', 'month:', 'sync-month:', `day:${since}`, `sync-day:${since}`].flatMap((from) =>
         sql.exec('SELECT scope, key, value FROM counters WHERE scope >= ? AND scope < ?', from, `${from.replace(/\d.*$/, '')}~`).toArray(),
       )
     : sql.exec('SELECT scope, key, value FROM counters').toArray()
@@ -117,6 +117,8 @@ export function readHistory(sql: SqlLike, now = Date.now(), since = ''): Record<
   }
   return out
 }
+
+const HOUR = 3_600_000
 
 /**
  * 全站共用一个实例（idFromName('global')）。Durable Object 单线程执行，计数不会互相覆盖；
@@ -131,20 +133,26 @@ export class UsageStats {
     this.storage = state.storage
     initSchema(this.sql)
     initSyncSchema(this.sql)
-    // 第一次运行时定好闹钟，之后由闹钟自己续；处理请求时不用再管
+    // 闹钟平时由自己续。每次对象被唤醒（闲置后有人访问网站、部署新版本）时核对一次：
+    // 没有闹钟、早就该响却没响、或者定得太远，都重新定，所以断了也会自己接上
     void state.blockConcurrencyWhile(async () => {
-      if ((await this.storage.getAlarm()) === null) await this.setMidnightAlarm()
+      const at = await this.storage.getAlarm()
+      const wait = (at ?? 0) - Date.now()
+      if (at === null || wait < -HOUR || wait > 25 * HOUR) await this.setNextAlarm()
     })
   }
 
   /** 每天北京时间 0:01 执行一次：整理同步统计。这次没做成，下一次会把漏掉的日子一起补上 */
   async alarm(): Promise<void> {
     // 先续上明天的，整理出错也不会断
-    await this.setMidnightAlarm()
+    await this.setNextAlarm()
     rollSync(this.sql, cnDay(Date.now()))
+    // 管理工具据此显示上次整理的时间，太久没有整理会报警
+    this.sql.exec("INSERT INTO counters (scope, key, value) VALUES ('sync-meta', 'rolled', ?) ON CONFLICT (scope, key) DO UPDATE SET value = excluded.value", Date.now())
   }
 
-  private setMidnightAlarm(): Promise<void> {
+  /** 下一个北京时间 0:01 */
+  private setNextAlarm(): Promise<void> {
     return this.storage.setAlarm(Date.parse(`${cnDay(Date.now())}T00:00:00+08:00`) + 86_400_000 + 60_000)
   }
 
