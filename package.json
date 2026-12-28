@@ -1,6 +1,6 @@
 {
   "name": "arkrecord",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "description": "明日方舟 / 终末地 寻访记录本地存档与分析",
   "private": true,
   "type": "module",
@@ -46,6 +46,7 @@
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.10",
     "@vue/test-utils": "^2.5.1",
+    "ajv": "^8.20.0",
     "fake-indexeddb": "^6.0.0",
     "happy-dom": "^21.0.3",
     "oxlint": "^1.88.0",

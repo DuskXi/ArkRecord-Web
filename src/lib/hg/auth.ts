@@ -17,7 +17,13 @@ export interface Binding {
   channelMasterId?: number
   isOfficial?: boolean
   isDefault?: boolean
+  /** 终末地：游戏里显示的 UID 和所在服务器 */
+  roleId?: string
+  serverId?: string
 }
+
+/** 本站只支持国服；同一个终末地账号有多个角色时取国服的那个 */
+const CN_SERVER_ID = '1'
 
 interface RawBinding {
   uid: string | number
@@ -27,7 +33,7 @@ interface RawBinding {
   channelMasterId?: number
   isOfficial?: boolean
   isDefault?: boolean
-  roles?: { nickName?: string; nickname?: string; serverId?: string; serverName?: string }[]
+  roles?: { roleId?: string | number; nickName?: string; nickname?: string; serverId?: string | number; serverName?: string }[]
 }
 
 export async function grantOAuthToken(accountToken: string): Promise<string> {
@@ -45,7 +51,8 @@ export async function listBindings(oauthToken: string, game: Game): Promise<Bind
   )
   const entry = data.list.find((item) => item.appCode === game)
   return (entry?.bindingList ?? []).map((raw) => {
-    const role = raw.roles?.[0]
+    const cn = raw.roles?.find((r) => String(r.serverId) === CN_SERVER_ID)
+    const role = cn ?? raw.roles?.[0]
     return {
       game,
       uid: String(raw.uid),
@@ -54,6 +61,7 @@ export async function listBindings(oauthToken: string, game: Game): Promise<Bind
       channelMasterId: raw.channelMasterId,
       isOfficial: raw.isOfficial,
       isDefault: raw.isDefault,
+      ...(cn?.roleId ? { roleId: String(cn.roleId), serverId: CN_SERVER_ID } : {}),
     }
   })
 }

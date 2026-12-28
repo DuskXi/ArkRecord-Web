@@ -181,7 +181,7 @@ interface EfPull {
 
 ## 6. 导入导出
 
-- 没有明日方舟 / 终末地的通用标准；UIGF 4.2 只覆盖米哈游的游戏。
+- 设计时没有明日方舟 / 终末地的通用标准；UIGF 4.2 只覆盖米哈游的游戏。2026-12 出现了社区标准 AKIGF，另外支持，见 [../akigf.md](../akigf.md)。
 - 自定义带版本号、仿 UIGF 结构的格式：
   - 顶层 `info` 含 `export_app`、`export_app_version`、`export_timestamp`、`version`；
   - 按游戏分为 `arknights[]` 和 `endfield[]` 两个数组，每个元素是 `{uid, channel, timezone: 8, lang, list}`；
